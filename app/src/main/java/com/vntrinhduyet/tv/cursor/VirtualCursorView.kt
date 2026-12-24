@@ -6,14 +6,19 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.os.Handler
+import android.os.Looper
 import android.util.AttributeSet
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 
 /**
- * High-visibility virtual mouse cursor overlay for Google TV D-pad browsing.
- * Renders a crisp arrow pointer with dark outline, subtle shadow, optional Tor accent ring,
- * and click ripple feedback.
+ * Hardware-accelerated virtual mouse cursor overlay for Google TV D-pad browsing.
+ *
+ * Performance optimizations for low-spec Google TV devices:
+ * - 100% GPU hardware-accelerated (no LAYER_TYPE_SOFTWARE / no fullscreen software bitmap!)
+ * - Auto-hides after 3.5s of inactivity so video playback (YouTube) has zero overlay overhead
+ * - Crisp offset shadow path instead of expensive software blur shadowLayer
  */
 class VirtualCursorView @JvmOverloads constructor(
     context: Context,
@@ -29,14 +34,20 @@ class VirtualCursorView @JvmOverloads constructor(
     var isCursorActive: Boolean = true
         set(value) {
             field = value
-            alpha = if (value) 1.0f else 0.30f
-            invalidate()
+            if (value) {
+                revealCursor()
+            } else {
+                cancelAutoHide()
+                visibility = GONE
+            }
         }
 
     var isTorConnected: Boolean = false
         set(value) {
-            field = value
-            invalidate()
+            if (field != value) {
+                field = value
+                if (visibility == VISIBLE) invalidate()
+            }
         }
 
     private var rippleRadius: Float = 0f
@@ -44,15 +55,27 @@ class VirtualCursorView @JvmOverloads constructor(
     private var rippleAnimator: ValueAnimator? = null
 
     private val density = resources.displayMetrics.density
+    private val autoHideHandler = Handler(Looper.getMainLooper())
+    private val autoHideRunnable = Runnable {
+        if (isCursorActive) {
+            animate().alpha(0f).setDuration(250L).withEndAction {
+                if (alpha == 0f) visibility = GONE
+            }.start()
+        }
+    }
+
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(120, 0, 0, 0)
+        style = Paint.Style.FILL
+    }
 
     private val pointerFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.FILL
-        setShadowLayer(4f * density, 1f * density, 2f * density, Color.argb(170, 0, 0, 0))
     }
 
     private val pointerStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#111827")
+        color = Color.parseColor("#0F172A")
         style = Paint.Style.STROKE
         strokeWidth = 2.2f * density
         strokeJoin = Paint.Join.ROUND
@@ -60,12 +83,12 @@ class VirtualCursorView @JvmOverloads constructor(
     }
 
     private val accentDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#A855F7") // Tor purple accent
+        color = Color.argb(130, 168, 85, 247)
         style = Paint.Style.FILL
     }
 
     private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#38BDF8")
+        color = Color.parseColor("#FACC15")
         style = Paint.Style.STROKE
         strokeWidth = 3f * density
     }
@@ -75,7 +98,6 @@ class VirtualCursorView @JvmOverloads constructor(
     init {
         isFocusable = false
         isClickable = false
-        setLayerType(LAYER_TYPE_SOFTWARE, null)
         buildArrowPath()
     }
 
@@ -103,34 +125,50 @@ class VirtualCursorView @JvmOverloads constructor(
         }
     }
 
+    fun revealCursor() {
+        autoHideHandler.removeCallbacks(autoHideRunnable)
+        animate().cancel()
+        alpha = 1f
+        if (visibility != VISIBLE) {
+            visibility = VISIBLE
+        }
+        scheduleAutoHide()
+    }
+
+    private fun scheduleAutoHide() {
+        autoHideHandler.removeCallbacks(autoHideRunnable)
+        autoHideHandler.postDelayed(autoHideRunnable, AUTO_HIDE_DELAY_MS)
+    }
+
+    private fun cancelAutoHide() {
+        autoHideHandler.removeCallbacks(autoHideRunnable)
+        animate().cancel()
+    }
+
     fun setCursorPosition(x: Float, y: Float) {
         val maxX = (width - 1).coerceAtLeast(0).toFloat()
         val maxY = (height - 1).coerceAtLeast(0).toFloat()
         cursorX = x.coerceIn(0f, maxX)
         cursorY = y.coerceIn(0f, maxY)
+        revealCursor()
         invalidate()
     }
 
-    fun centerCursor() {
-        if (width > 0 && height > 0) {
-            setCursorPosition(width * 0.5f, height * 0.45f)
-        }
-    }
-
     fun triggerClickRipple() {
+        revealCursor()
         rippleAnimator?.cancel()
         ripplePaint.color = if (isTorConnected) {
             Color.parseColor("#C084FC")
         } else {
-            Color.parseColor("#38BDF8")
+            Color.parseColor("#FACC15")
         }
         rippleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 260L
+            duration = 220L
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
                 val frac = anim.animatedValue as Float
-                rippleRadius = (4f + 22f * frac) * density
-                rippleAlpha = ((1f - frac) * 230).toInt().coerceIn(0, 255)
+                rippleRadius = (4f + 20f * frac) * density
+                rippleAlpha = ((1f - frac) * 220).toInt().coerceIn(0, 255)
                 invalidate()
             }
             start()
@@ -138,8 +176,6 @@ class VirtualCursorView @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-
         if (rippleAlpha > 0) {
             ripplePaint.alpha = rippleAlpha
             canvas.drawCircle(cursorX, cursorY, rippleRadius, ripplePaint)
@@ -149,12 +185,27 @@ class VirtualCursorView @JvmOverloads constructor(
         canvas.translate(cursorX, cursorY)
 
         if (isTorConnected) {
-            accentDotPaint.color = Color.argb(110, 168, 85, 247)
             canvas.drawCircle(2f * density, 2f * density, 7f * density, accentDotPaint)
         }
+
+        // Fast GPU-accelerated drop shadow (no software blur)
+        canvas.save()
+        canvas.translate(2f * density, 2.5f * density)
+        canvas.drawPath(arrowPath, shadowPaint)
+        canvas.restore()
 
         canvas.drawPath(arrowPath, pointerFillPaint)
         canvas.drawPath(arrowPath, pointerStrokePaint)
         canvas.restore()
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelAutoHide()
+        rippleAnimator?.cancel()
+        super.onDetachedFromWindow()
+    }
+
+    companion object {
+        private const val AUTO_HIDE_DELAY_MS = 3500L
     }
 }

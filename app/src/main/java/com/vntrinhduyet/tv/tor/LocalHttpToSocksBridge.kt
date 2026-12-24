@@ -271,14 +271,14 @@ class LocalHttpToSocksBridge {
     }
 
     private fun copyStream(input: InputStream, output: OutputStream) {
-        val buffer = ByteArray(16 * 1024)
+        val buffer = ByteArray(64 * 1024)
         try {
             while (true) {
                 val n = input.read(buffer)
                 if (n <= 0) break
                 output.write(buffer, 0, n)
-                output.flush()
             }
+            output.flush()
         } catch (_: IOException) {
             // Connection closed normally
         }

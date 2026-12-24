@@ -11,7 +11,7 @@ import kotlin.math.min
 
 /**
  * Translates Google TV D-pad events into smooth virtual cursor movement,
- * edge auto-scrolling, and synthetic touch clicks on a WebView.
+ * edge auto-scrolling, web-input detection, and reliable top-edge return to the Toolbar.
  */
 class CursorController(
     private val cursorView: VirtualCursorView,
@@ -30,7 +30,7 @@ class CursorController(
     private var holdStartTimeMs = 0L
     private var lastFrameTimeMs = 0L
     private var isMoving = false
-    private var topEdgeHoldFrames = 0
+    private var topEdgeStuckFrames = 0
 
     private val density = cursorView.resources.displayMetrics.density
 
@@ -46,12 +46,12 @@ class CursorController(
             lastFrameTimeMs = now
 
             val holdSec = ((now - holdStartTimeMs) / 1000f).coerceAtLeast(0f)
-            val accelFactor = 1f + min(holdSec / 0.55f, 1f) * 2.4f
+            val accelFactor = 1f + min(holdSec / 0.50f, 1f) * 2.5f
 
             val baseSpeedDpPerSec = when (speedLevel) {
-                1 -> 150f
-                3 -> 330f
-                else -> 230f
+                1 -> 160f
+                3 -> 340f
+                else -> 240f
             }
             val stepPx = baseSpeedDpPerSec * density * accelFactor * dtSec
 
@@ -65,28 +65,32 @@ class CursorController(
             cursorView.setCursorPosition(nextX, nextY)
 
             // Edge auto-scrolling
-            val edgeMargin = 28f * density
-            val scrollStep = (stepPx * 1.15f).toInt().coerceAtLeast(10)
+            val edgeMargin = 24f * density
+            val scrollStep = (stepPx * 1.15f).toInt().coerceAtLeast(12)
 
             if (dirY > 0 && nextY >= maxY - edgeMargin) {
                 if (webView.canScrollVertically(1)) {
                     webView.scrollBy(0, scrollStep)
                 }
-            } else if (dirY < 0 && nextY <= edgeMargin) {
-                if (webView.canScrollVertically(-1)) {
+                topEdgeStuckFrames = 0
+            } else if (dirY < 0 && nextY <= 4f * density) {
+                // Measure ACTUAL scroll delta rather than trusting canScrollVertically(-1)
+                val beforeScrollY = webView.scrollY
+                if (beforeScrollY > 0) {
                     webView.scrollBy(0, -scrollStep)
-                    topEdgeHoldFrames = 0
-                } else {
-                    topEdgeHoldFrames++
-                    if (topEdgeHoldFrames >= 8) {
-                        stopMovement()
-                        setActive(false)
-                        onRequestToolbarFocus()
+                }
+                val afterScrollY = webView.scrollY
+                if (afterScrollY == beforeScrollY) {
+                    topEdgeStuckFrames++
+                    if (topEdgeStuckFrames >= 5) {
+                        jumpToToolbar()
                         return
                     }
+                } else {
+                    topEdgeStuckFrames = 0
                 }
             } else {
-                topEdgeHoldFrames = 0
+                topEdgeStuckFrames = 0
             }
 
             if (dirX > 0 && nextX >= maxX - edgeMargin && webView.canScrollHorizontally(1)) {
@@ -97,6 +101,12 @@ class CursorController(
 
             handler.postDelayed(this, 16L)
         }
+    }
+
+    private fun jumpToToolbar() {
+        stopMovement()
+        setActive(false)
+        onRequestToolbarFocus()
     }
 
     fun setActive(enabled: Boolean) {
@@ -111,7 +121,7 @@ class CursorController(
         dirX = 0
         dirY = 0
         isMoving = false
-        topEdgeHoldFrames = 0
+        topEdgeStuckFrames = 0
         handler.removeCallbacks(moveRunnable)
     }
 
@@ -145,11 +155,9 @@ class CursorController(
                     if (event.repeatCount == 0) {
                         when (keyCode) {
                             KeyEvent.KEYCODE_DPAD_UP -> {
-                                // Instant jump to toolbar if already at very top edge & top of page
-                                if (cursorView.cursorY <= 8f * density && !webView.canScrollVertically(-1)) {
-                                    stopMovement()
-                                    setActive(false)
-                                    onRequestToolbarFocus()
+                                // If cursor is already at the very top edge, a fresh UP press ALWAYS jumps to the Toolbar!
+                                if (cursorView.cursorY <= 8f * density) {
+                                    jumpToToolbar()
                                     return true
                                 }
                                 dirY = -1
@@ -163,7 +171,6 @@ class CursorController(
                             val now = SystemClock.uptimeMillis()
                             holdStartTimeMs = now
                             lastFrameTimeMs = now
-                            // Immediate nudge for responsive single-tap precision
                             nudgeSingleStep()
                             handler.postDelayed(moveRunnable, 16L)
                         }
@@ -215,7 +222,6 @@ class CursorController(
         val y = cursorView.cursorY
         cursorView.triggerClickRipple()
 
-        // Ensure WebView can accept IME focus if the user clicks an input/textarea
         if (!webView.hasFocus()) {
             webView.requestFocus()
         }
@@ -249,7 +255,6 @@ class CursorController(
             downEvent.recycle()
             upEvent.recycle()
 
-            // Check after tap whether a text input / textarea / contenteditable gained focus
             handler.postDelayed({
                 checkWebInputFocus()
             }, 170L)

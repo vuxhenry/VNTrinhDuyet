@@ -9,6 +9,7 @@ import android.util.Patterns
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
@@ -58,6 +59,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
@@ -92,6 +94,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupWebView() {
         val wv = binding.webView
         wv.setBackgroundColor(Color.parseColor("#0B0F19"))
+        wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
 
         wv.settings.apply {
             javaScriptEnabled = true
@@ -102,7 +105,12 @@ class MainActivity : AppCompatActivity() {
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            cacheMode = WebSettings.LOAD_NO_CACHE
+            // Use in-session cache for smooth YouTube/video playback; wiped completely on startup & exit
+            cacheMode = WebSettings.LOAD_DEFAULT
+            allowFileAccess = false
+            allowContentAccess = false
+            setGeolocationEnabled(false)
+            setNeedInitialFocus(false)
             @Suppress("DEPRECATION")
             saveFormData = false
             applyUserAgent(this, prefs.desktopMode)
@@ -164,6 +172,11 @@ class MainActivity : AppCompatActivity() {
                 customFullscreenView?.let { (window.decorView as ViewGroup).removeView(it) }
                 customFullscreenView = view
                 customViewCallback = callback
+                // Hide browser chrome & cursor overlay for maximum video FPS on low-spec Google TV
+                cursorController.stopMovement()
+                binding.virtualCursorView.visibility = View.GONE
+                binding.toolbarLayout.visibility = View.GONE
+                binding.quickBookmarksBar.visibility = View.GONE
                 (window.decorView as ViewGroup).addView(
                     view,
                     FrameLayout.LayoutParams(
@@ -180,6 +193,11 @@ class MainActivity : AppCompatActivity() {
                 customFullscreenView = null
                 customViewCallback?.onCustomViewHidden()
                 customViewCallback = null
+                binding.toolbarLayout.visibility = View.VISIBLE
+                binding.quickBookmarksBar.visibility = View.VISIBLE
+                if (cursorController.isActive) {
+                    binding.virtualCursorView.revealCursor()
+                }
             }
         }
     }
@@ -197,9 +215,7 @@ class MainActivity : AppCompatActivity() {
             cursorView = binding.virtualCursorView,
             webView = binding.webView,
             onRequestToolbarFocus = {
-                exitWebInputMode(clearFocus = false)
-                updateCursorModeUi(false)
-                binding.etUrl.requestFocus()
+                focusToolbar()
             },
             onWebInputFocusChanged = { isEditable ->
                 if (isEditable) {
@@ -210,6 +226,13 @@ class MainActivity : AppCompatActivity() {
             }
         )
         cursorController.speedLevel = prefs.cursorSpeed
+    }
+
+    private fun focusToolbar() {
+        exitWebInputMode(clearFocus = false)
+        updateCursorModeUi(false)
+        binding.webView.clearFocus()
+        binding.btnHome.requestFocus()
     }
 
     private fun setupImeListener() {
@@ -486,8 +509,7 @@ class MainActivity : AppCompatActivity() {
                 exitWebInputMode(clearFocus = true)
             }
             if (cursorController.isActive) {
-                updateCursorModeUi(false)
-                binding.etUrl.requestFocus()
+                focusToolbar()
             } else {
                 enterCursorMode()
             }
@@ -508,8 +530,9 @@ class MainActivity : AppCompatActivity() {
                 binding.webView.goBack()
                 return true
             }
-            if (!cursorController.isActive) {
-                enterCursorMode()
+            // If currently in cursor mode with no web history, BACK moves focus to the Toolbar!
+            if (cursorController.isActive) {
+                focusToolbar()
                 return true
             }
             val now = System.currentTimeMillis()
