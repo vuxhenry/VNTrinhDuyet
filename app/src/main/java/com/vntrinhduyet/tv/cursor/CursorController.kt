@@ -73,16 +73,23 @@ class CursorController(
                     webView.scrollBy(0, scrollStep)
                 }
                 topEdgeStuckFrames = 0
-            } else if (dirY < 0 && nextY <= 4f * density) {
-                // Measure ACTUAL scroll delta rather than trusting canScrollVertically(-1)
-                val beforeScrollY = webView.scrollY
-                if (beforeScrollY > 0) {
+            } else if (dirY < 0 && nextY <= edgeMargin) {
+                if (canPageScrollUp()) {
+                    val beforeScrollY = webView.scrollY
                     webView.scrollBy(0, -scrollStep)
-                }
-                val afterScrollY = webView.scrollY
-                if (afterScrollY == beforeScrollY) {
+                    // Only count as truly at top if scrollY is already 0 and did not move
+                    if (webView.scrollY == 0 && beforeScrollY == 0 && !webView.canScrollVertically(-1)) {
+                        topEdgeStuckFrames++
+                        if (nextY <= 4f * density && topEdgeStuckFrames >= 6) {
+                            jumpToToolbar()
+                            return
+                        }
+                    } else {
+                        topEdgeStuckFrames = 0
+                    }
+                } else if (nextY <= 4f * density) {
                     topEdgeStuckFrames++
-                    if (topEdgeStuckFrames >= 5) {
+                    if (topEdgeStuckFrames >= 6) {
                         jumpToToolbar()
                         return
                     }
@@ -101,6 +108,10 @@ class CursorController(
 
             handler.postDelayed(this, 16L)
         }
+    }
+
+    private fun canPageScrollUp(): Boolean {
+        return webView.scrollY > 0 || webView.canScrollVertically(-1)
     }
 
     private fun jumpToToolbar() {
@@ -155,8 +166,8 @@ class CursorController(
                     if (event.repeatCount == 0) {
                         when (keyCode) {
                             KeyEvent.KEYCODE_DPAD_UP -> {
-                                // If cursor is already at the very top edge, a fresh UP press ALWAYS jumps to the Toolbar!
-                                if (cursorView.cursorY <= 8f * density) {
+                                // Only jump to Toolbar if cursor is at top edge AND webpage is already scrolled to top
+                                if (cursorView.cursorY <= 8f * density && !canPageScrollUp()) {
                                     jumpToToolbar()
                                     return true
                                 }
