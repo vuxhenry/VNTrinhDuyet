@@ -15,12 +15,7 @@
     <!-- Settings Dialog -->
     <string name="settings_title">Cấu hình VPN TOR &amp; Trình duyệt</string>
     <string name="settings_tor_toggle_title">Bật / Tắt VPN TOR</string>
-    <string name="settings_tor_toggle_desc">Định tuyến toàn bộ lưu lượng trình duyệt qua mạng ẩn danh Tor (hỗ trợ cả tên miền .onion)</string>
-    <string name="settings_tor_mode_title">Chế độ kết nối Tor</string>
-    <string name="settings_tor_mode_embedded">Tor tích hợp sẵn (Khuyên dùng)</string>
-    <string name="settings_tor_mode_external">Proxy Tor / Orbot ngoài (SOCKS5)</string>
-    <string name="settings_external_host">Địa chỉ Proxy</string>
-    <string name="settings_external_port">Cổng SOCKS5</string>
+    <string name="settings_tor_toggle_desc">Định tuyến toàn bộ lưu lượng trình duyệt qua mạng ẩn danh Tor tích hợp sẵn (hỗ trợ cả tên miền .onion)</string>
     <string name="settings_auto_start">Tự động bật VPN TOR khi mở ứng dụng</string>
     <string name="settings_new_identity">Đổi mạch Tor (IP mới)</string>
     <string name="settings_test_tor">Kiểm tra kết nối Tor</string>
@@ -28,7 +23,6 @@
     <string name="settings_speed_slow">Chậm</string>
     <string name="settings_speed_normal">Bình thường</string>
     <string name="settings_speed_fast">Nhanh</string>
-    <string name="settings_desktop_mode">Chế độ máy tính (Desktop Mode)</string>
     <string name="settings_clear_data">Xóa dữ liệu duyệt web</string>
     <string name="settings_tor_log">Nhật ký kết nối Tor</string>
     <string name="settings_close">Đóng</string>

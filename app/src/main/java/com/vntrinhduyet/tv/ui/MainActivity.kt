@@ -27,6 +27,7 @@ import android.webkit.WebViewClient
 import android.webkit.WebViewDatabase
 import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -39,7 +40,9 @@ import com.vntrinhduyet.tv.tor.TorPrefs
 import com.vntrinhduyet.tv.tor.TorState
 import com.vntrinhduyet.tv.tor.TorVpnManager
 import com.vntrinhduyet.tv.util.AdBlocker
+import com.vntrinhduyet.tv.util.StreamVerdict
 import com.vntrinhduyet.tv.util.UrlUtils
+import com.vntrinhduyet.tv.util.VideoStreamDetector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,6 +50,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Collections
 
 class MainActivity : AppCompatActivity() {
 
@@ -67,9 +72,60 @@ class MainActivity : AppCompatActivity() {
     private var detectedStreamUrl: String? = null
     @Volatile
     private var detectedStreamReferer: String? = null
+    @Volatile
+    private var detectedStreamIsMaster = false
+    @Volatile
+    private var currentPageUrl: String = ""
+    @Volatile
+    private var webViewUserAgent: String = ""
+    private var lastAutoLaunchedStreamUrl: String? = null
+    private var isExoPlayerOpen = false
+    private val rejectedAdUrls = Collections.synchronizedSet(HashSet<String>())
+    private val probingUrls = Collections.synchronizedSet(HashSet<String>())
     private val mainHandler = Handler(Looper.getMainLooper())
     private val hideFloatingExoRunnable = Runnable {
         binding.floatingExoBanner.visibility = View.GONE
+    }
+    private val autoLaunchExoRunnable = Runnable {
+        val url = detectedStreamUrl
+        if (!url.isNullOrBlank() &&
+            prefs.autoLaunchExoPlayer &&
+            !isExoPlayerOpen &&
+            customFullscreenView == null &&
+            url != lastAutoLaunchedStreamUrl &&
+            !rejectedAdUrls.contains(url)
+        ) {
+            launchNativeExoPlayer(autoLaunched = true)
+        }
+    }
+
+    private val exoPlayerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        isExoPlayerOpen = false
+        if (result.resultCode == VideoPlayerActivity.RESULT_SHORT_AD_DETECTED) {
+            val adUrl = result.data?.getStringExtra(VideoPlayerActivity.EXTRA_STREAM_URL)
+            if (!adUrl.isNullOrBlank()) {
+                rejectedAdUrls.add(adUrl)
+                if (detectedStreamUrl == adUrl) {
+                    detectedStreamUrl = null
+                    detectedStreamReferer = null
+                    detectedStreamIsMaster = false
+                    binding.chipExoPlayer.visibility = View.GONE
+                    binding.floatingExoBanner.visibility = View.GONE
+                }
+            }
+            // Resume WebView video so the 5-second pre-roll ad finishes and loads the real movie
+            binding.webView.evaluateJavascript(
+                "document.querySelectorAll('video').forEach(function(v){try{if(v.paused)v.play();}catch(_){}});",
+                null
+            )
+            Toast.makeText(
+                this,
+                "Bỏ qua quảng cáo đầu phim — đang chờ tải link phim chính…",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -137,7 +193,8 @@ class MainActivity : AppCompatActivity() {
             setNeedInitialFocus(false)
             @Suppress("DEPRECATION")
             saveFormData = false
-            applyUserAgent(this, prefs.desktopMode)
+            userAgentString = WebSettings.getDefaultUserAgent(this@MainActivity)
+            webViewUserAgent = userAgentString
         }
 
         wv.webViewClient = object : WebViewClient() {
@@ -150,20 +207,16 @@ class MainActivity : AppCompatActivity() {
                 if (prefs.adBlockEnabled && AdBlocker.isAdUrl(uri)) {
                     return AdBlocker.emptyResponse()
                 }
-                // 2. Sniff HLS (.m3u8) and direct MP4 video streams for 1-click native ExoPlayer launch
+                // 2. Sniff HLS (.m3u8) and direct MP4 movie streams, filtering out pre-roll ads
                 val urlStr = uri.toString()
-                val lower = urlStr.lowercase()
-                val isVideoStream = (lower.contains(".m3u8") || lower.contains(".mp4")) &&
-                    !lower.contains("googlevideo.com/videoplayback") &&
-                    !lower.contains("preview") &&
-                    !lower.contains("thumb")
-                if (isVideoStream && urlStr != detectedStreamUrl) {
-                    detectedStreamUrl = urlStr
-                    detectedStreamReferer = request.requestHeaders?.get("Referer")
-                    binding.chipExoPlayer.post {
-                        binding.chipExoPlayer.visibility = View.VISIBLE
-                        showFloatingExoBanner()
-                    }
+                if (VideoStreamDetector.isCandidateVideoUrl(urlStr) &&
+                    !rejectedAdUrls.contains(urlStr) &&
+                    probingUrls.add(urlStr)
+                ) {
+                    val reqReferer = request.requestHeaders?.get("Referer")
+                    val pageSnapshot = currentPageUrl
+                    val uaSnapshot = webViewUserAgent
+                    handleCandidateVideoStream(urlStr, reqReferer, pageSnapshot, uaSnapshot)
                 }
                 return super.shouldInterceptRequest(view, request)
             }
@@ -182,8 +235,14 @@ class MainActivity : AppCompatActivity() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 isPageLoading = true
+                currentPageUrl = url.orEmpty()
                 detectedStreamUrl = null
                 detectedStreamReferer = null
+                detectedStreamIsMaster = false
+                lastAutoLaunchedStreamUrl = null
+                rejectedAdUrls.clear()
+                probingUrls.clear()
+                mainHandler.removeCallbacks(autoLaunchExoRunnable)
                 binding.chipExoPlayer.visibility = View.GONE
                 binding.floatingExoBanner.visibility = View.GONE
                 mainHandler.removeCallbacks(hideFloatingExoRunnable)
@@ -294,11 +353,54 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun applyUserAgent(settings: WebSettings, desktopMode: Boolean) {
-        settings.userAgentString = if (desktopMode) {
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        } else {
-            WebSettings.getDefaultUserAgent(this)
+    /**
+     * Probes a sniffed video stream asynchronously on IO to skip short pre-roll ads (e.g. 5s)
+     * and automatically launches ExoPlayer as soon as the actual movie stream is ready.
+     */
+    private fun handleCandidateVideoStream(
+        urlStr: String,
+        requestReferer: String?,
+        pageUrl: String,
+        userAgent: String
+    ) {
+        uiScope.launch(Dispatchers.IO) {
+            val cookie = runCatching { CookieManager.getInstance().getCookie(pageUrl) }.getOrNull()
+            val torProxyPort = if (prefs.exoPlayerViaTor) torManager.activeHttpBridgePort else -1
+            val verdict = VideoStreamDetector.probeStream(
+                url = urlStr,
+                referer = requestReferer ?: pageUrl,
+                userAgent = userAgent,
+                cookie = cookie,
+                torHttpProxyPort = torProxyPort
+            )
+
+            withContext(Dispatchers.Main) {
+                if (currentPageUrl != pageUrl && pageUrl.isNotBlank()) return@withContext
+                if (verdict == StreamVerdict.SHORT_AD) {
+                    rejectedAdUrls.add(urlStr)
+                    return@withContext
+                }
+                // Keep master HLS playlist if we already detected one on this page
+                if (detectedStreamIsMaster && verdict != StreamVerdict.MOVIE_MASTER && detectedStreamUrl != null) {
+                    return@withContext
+                }
+
+                detectedStreamUrl = urlStr
+                detectedStreamReferer = requestReferer ?: pageUrl
+                detectedStreamIsMaster = (verdict == StreamVerdict.MOVIE_MASTER)
+                binding.chipExoPlayer.visibility = View.VISIBLE
+
+                if (prefs.autoLaunchExoPlayer &&
+                    !isExoPlayerOpen &&
+                    customFullscreenView == null &&
+                    urlStr != lastAutoLaunchedStreamUrl
+                ) {
+                    mainHandler.removeCallbacks(autoLaunchExoRunnable)
+                    mainHandler.postDelayed(autoLaunchExoRunnable, 900L)
+                } else {
+                    showFloatingExoBanner()
+                }
+            }
         }
     }
 
@@ -560,10 +662,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.chipExoPlayer.setOnClickListener {
-            launchNativeExoPlayer()
+            launchNativeExoPlayer(autoLaunched = false)
         }
         binding.floatingExoBanner.setOnClickListener {
-            launchNativeExoPlayer()
+            launchNativeExoPlayer(autoLaunched = false)
         }
         binding.chipExoPlayer.setOnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
@@ -575,29 +677,37 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun launchNativeExoPlayer() {
+    private fun launchNativeExoPlayer(autoLaunched: Boolean = false) {
         val streamUrl = detectedStreamUrl
         if (streamUrl.isNullOrBlank()) {
-            Toast.makeText(this, "Chưa phát hiện luồng video (.m3u8/.mp4) trên trang này.", Toast.LENGTH_SHORT).show()
+            if (!autoLaunched) {
+                Toast.makeText(this, "Chưa phát hiện luồng video (.m3u8/.mp4) trên trang này.", Toast.LENGTH_SHORT).show()
+            }
             return
+        }
+        mainHandler.removeCallbacks(autoLaunchExoRunnable)
+        isExoPlayerOpen = true
+        if (autoLaunched) {
+            lastAutoLaunchedStreamUrl = streamUrl
         }
         // Pause all WebView videos immediately so hardware MediaCodec is 100% dedicated to ExoPlayer!
         binding.webView.evaluateJavascript(
             "document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(_){}});",
             null
         )
-        val currentPageUrl = binding.webView.url.orEmpty()
-        val cookie = runCatching { CookieManager.getInstance().getCookie(currentPageUrl) }.getOrNull().orEmpty()
+        val pageUrl = binding.webView.url.orEmpty()
+        val cookie = runCatching { CookieManager.getInstance().getCookie(pageUrl) }.getOrNull().orEmpty()
         val torProxyPort = if (prefs.exoPlayerViaTor) torManager.activeHttpBridgePort else -1
         val intent = Intent(this, VideoPlayerActivity::class.java).apply {
             putExtra(VideoPlayerActivity.EXTRA_STREAM_URL, streamUrl)
-            putExtra(VideoPlayerActivity.EXTRA_REFERER, detectedStreamReferer ?: currentPageUrl)
+            putExtra(VideoPlayerActivity.EXTRA_REFERER, detectedStreamReferer ?: pageUrl)
             putExtra(VideoPlayerActivity.EXTRA_USER_AGENT, binding.webView.settings.userAgentString)
             putExtra(VideoPlayerActivity.EXTRA_COOKIE, cookie)
             putExtra(VideoPlayerActivity.EXTRA_TITLE, binding.tvPageTitle.text?.toString().orEmpty())
             putExtra(VideoPlayerActivity.EXTRA_TOR_HTTP_PROXY_PORT, torProxyPort)
+            putExtra(VideoPlayerActivity.EXTRA_AUTO_LAUNCHED, autoLaunched)
         }
-        startActivity(intent)
+        exoPlayerLauncher.launch(intent)
     }
 
     private fun observeTorState() {
@@ -711,10 +821,6 @@ class MainActivity : AppCompatActivity() {
             torManager = torManager,
             onCursorSpeedChanged = { speed ->
                 cursorController.speedLevel = speed
-            },
-            onDesktopModeChanged = { desktop ->
-                applyUserAgent(binding.webView.settings, desktop)
-                binding.webView.reload()
             },
             onOpenUrl = { url ->
                 loadUrlOrSearch(url)
@@ -863,6 +969,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(hideFloatingExoRunnable)
+        mainHandler.removeCallbacks(autoLaunchExoRunnable)
         cursorController.stopMovement()
         uiScope.cancel()
         torManager.release()

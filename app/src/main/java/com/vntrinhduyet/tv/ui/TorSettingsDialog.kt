@@ -11,7 +11,6 @@ import android.widget.Toast
 import com.vntrinhduyet.tv.R
 import com.vntrinhduyet.tv.databinding.DialogTorSettingsBinding
 import com.vntrinhduyet.tv.ota.OtaUpdateManager
-import com.vntrinhduyet.tv.tor.TorMode
 import com.vntrinhduyet.tv.tor.TorPrefs
 import com.vntrinhduyet.tv.tor.TorState
 import com.vntrinhduyet.tv.tor.TorVpnManager
@@ -31,7 +30,6 @@ class TorSettingsDialog(
     private val prefs: TorPrefs,
     private val torManager: TorVpnManager,
     private val onCursorSpeedChanged: (Int) -> Unit,
-    private val onDesktopModeChanged: (Boolean) -> Unit,
     private val onOpenUrl: (String) -> Unit,
     private val onClearBrowsingData: () -> Unit,
     private val onCheckOtaUpdate: () -> Unit
@@ -73,31 +71,12 @@ class TorSettingsDialog(
             }
         }
 
-        // Tor Mode: Embedded vs External Proxy
-        binding.btnModeEmbedded.setOnClickListener {
-            selectTorMode(TorMode.EMBEDDED)
-        }
-        binding.btnModeExternal.setOnClickListener {
-            selectTorMode(TorMode.EXTERNAL_PROXY)
-        }
-
-        binding.btnSaveExternalProxy.setOnClickListener {
-            val host = binding.etExternalHost.text.toString().trim().ifEmpty { "127.0.0.1" }
-            val port = binding.etExternalPort.text.toString().trim().toIntOrNull() ?: 9050
-            prefs.externalHost = host
-            prefs.externalSocksPort = port
-            Toast.makeText(context, "Đã lưu Proxy: $host:$port", Toast.LENGTH_SHORT).show()
-            if (prefs.torEnabled && prefs.torMode == TorMode.EXTERNAL_PROXY) {
-                torManager.startTor()
-            }
-        }
-
         // Snowflake bridge mode (IPtProxy)
         binding.cardSnowflakeBridge.setOnClickListener {
             val next = !prefs.snowflakeBridge
             prefs.snowflakeBridge = next
             binding.switchSnowflakeBridge.isChecked = next
-            if (prefs.torEnabled && prefs.torMode == TorMode.EMBEDDED) {
+            if (prefs.torEnabled) {
                 torManager.resetTorCacheAndReconnect()
             }
         }
@@ -107,7 +86,7 @@ class TorSettingsDialog(
             val next = !prefs.firewallMode
             prefs.firewallMode = next
             binding.switchFirewallMode.isChecked = next
-            if (prefs.torEnabled && prefs.torMode == TorMode.EMBEDDED) {
+            if (prefs.torEnabled) {
                 torManager.resetTorCacheAndReconnect()
             }
         }
@@ -197,12 +176,17 @@ class TorSettingsDialog(
             binding.switchExoViaTor.isChecked = next
         }
 
-        // Desktop Mode
-        binding.cardDesktopMode.setOnClickListener {
-            val next = !prefs.desktopMode
-            prefs.desktopMode = next
-            binding.switchDesktopMode.isChecked = next
-            onDesktopModeChanged(next)
+        // Auto-launch ExoPlayer on movie detection
+        binding.cardAutoLaunchExo.setOnClickListener {
+            val next = !prefs.autoLaunchExoPlayer
+            prefs.autoLaunchExoPlayer = next
+            binding.switchAutoLaunchExo.isChecked = next
+            Toast.makeText(
+                context,
+                if (next) "Đã bật tự động phát phim bằng ExoPlayer (bỏ qua quảng cáo đầu phim)."
+                else "Đã tắt tự động mở ExoPlayer (vẫn có thể nhấn nút phát thủ công).",
+                Toast.LENGTH_SHORT
+            ).show()
         }
 
         // Clear Browsing Data
@@ -217,16 +201,6 @@ class TorSettingsDialog(
         binding.btnCheckOtaUpdate.setOnClickListener {
             dismiss()
             onCheckOtaUpdate()
-        }
-    }
-
-    private fun selectTorMode(mode: TorMode) {
-        if (prefs.torMode == mode) return
-        prefs.torMode = mode
-        updateModeButtons(mode)
-        if (prefs.torEnabled) {
-            torManager.stopTor()
-            torManager.startTor()
         }
     }
 
@@ -246,18 +220,8 @@ class TorSettingsDialog(
         binding.switchAdBlock.isChecked = prefs.adBlockEnabled
         binding.switchAutoHideToolbar.isChecked = prefs.autoHideToolbar
         binding.switchExoViaTor.isChecked = prefs.exoPlayerViaTor
-        binding.switchDesktopMode.isChecked = prefs.desktopMode
-        binding.etExternalHost.setText(prefs.externalHost)
-        binding.etExternalPort.setText(prefs.externalSocksPort.toString())
-        updateModeButtons(prefs.torMode)
+        binding.switchAutoLaunchExo.isChecked = prefs.autoLaunchExoPlayer
         updateSpeedButtons(prefs.cursorSpeed)
-    }
-
-    private fun updateModeButtons(mode: TorMode) {
-        binding.btnModeEmbedded.isSelected = (mode == TorMode.EMBEDDED)
-        binding.btnModeExternal.isSelected = (mode == TorMode.EXTERNAL_PROXY)
-        binding.layoutExternalProxy.visibility =
-            if (mode == TorMode.EXTERNAL_PROXY) View.VISIBLE else View.GONE
     }
 
     private fun updateSpeedButtons(level: Int) {
@@ -307,11 +271,7 @@ class TorSettingsDialog(
                 binding.tvDialogTorBadge.text = "TOR: ĐÃ BẬT"
                 binding.tvDialogTorBadge.setTextColor(Color.parseColor("#22C55E"))
                 binding.progressTorBootstrap.visibility = View.GONE
-                val modeName = if (state.mode == TorMode.EMBEDDED) {
-                    if (state.isNativeHttpTunnel) "Tor tích hợp (Native C Tunnel)" else "Tor tích hợp"
-                } else {
-                    "Proxy ngoài"
-                }
+                val modeName = if (state.isNativeHttpTunnel) "Tor tích hợp (Native C Tunnel)" else "Tor tích hợp"
                 binding.tvTorStateDetail.text =
                     "Đã kết nối ($modeName) • HTTP Tunnel: ${state.httpBridgePort}"
             }

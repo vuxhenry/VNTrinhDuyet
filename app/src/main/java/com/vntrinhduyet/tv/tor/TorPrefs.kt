@@ -3,11 +3,6 @@ package com.vntrinhduyet.tv.tor
 import android.content.Context
 import android.content.SharedPreferences
 
-enum class TorMode {
-    EMBEDDED,
-    EXTERNAL_PROXY
-}
-
 class TorPrefs(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("vn_trinh_duyet_prefs", Context.MODE_PRIVATE)
@@ -25,22 +20,6 @@ class TorPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_FIREWALL_MODE, false)
         set(value) = prefs.edit().putBoolean(KEY_FIREWALL_MODE, value).apply()
 
-    var torMode: TorMode
-        get() {
-            val name = prefs.getString(KEY_TOR_MODE, TorMode.EMBEDDED.name)
-            return runCatching { TorMode.valueOf(name ?: TorMode.EMBEDDED.name) }
-                .getOrDefault(TorMode.EMBEDDED)
-        }
-        set(value) = prefs.edit().putString(KEY_TOR_MODE, value.name).apply()
-
-    var externalHost: String
-        get() = prefs.getString(KEY_EXTERNAL_HOST, "127.0.0.1") ?: "127.0.0.1"
-        set(value) = prefs.edit().putString(KEY_EXTERNAL_HOST, value.trim().ifEmpty { "127.0.0.1" }).apply()
-
-    var externalSocksPort: Int
-        get() = prefs.getInt(KEY_EXTERNAL_SOCKS_PORT, 9050)
-        set(value) = prefs.edit().putInt(KEY_EXTERNAL_SOCKS_PORT, value.coerceIn(1, 65535)).apply()
-
     var homeUrl: String
         get() = prefs.getString(KEY_HOME_URL, DEFAULT_HOME_URL) ?: DEFAULT_HOME_URL
         set(value) = prefs.edit().putString(KEY_HOME_URL, value.trim().ifEmpty { DEFAULT_HOME_URL }).apply()
@@ -49,10 +28,6 @@ class TorPrefs(context: Context) {
     var cursorSpeed: Int
         get() = prefs.getInt(KEY_CURSOR_SPEED, 2).coerceIn(1, 3)
         set(value) = prefs.edit().putInt(KEY_CURSOR_SPEED, value.coerceIn(1, 3)).apply()
-
-    var desktopMode: Boolean
-        get() = prefs.getBoolean(KEY_DESKTOP_MODE, false)
-        set(value) = prefs.edit().putBoolean(KEY_DESKTOP_MODE, value).apply()
 
     /** Lightweight GPU/DOM boost for smooth movie & YouTube playback on low-spec Google TV */
     var videoBoostMode: Boolean
@@ -89,6 +64,11 @@ class TorPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_EXO_VIA_TOR, false)
         set(value) = prefs.edit().putBoolean(KEY_EXO_VIA_TOR, value).apply()
 
+    /** Automatically launch native ExoPlayer when a movie stream is detected (skipping pre-roll ads) */
+    var autoLaunchExoPlayer: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_LAUNCH_EXO, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_LAUNCH_EXO, value).apply()
+
     companion object {
         const val DEFAULT_HOME_URL = "https://duckduckgo.com"
         const val TOR_CHECK_URL = "https://check.torproject.org"
@@ -96,12 +76,8 @@ class TorPrefs(context: Context) {
         private const val KEY_TOR_ENABLED = "tor_enabled"
         private const val KEY_AUTO_START_TOR = "auto_start_tor"
         private const val KEY_FIREWALL_MODE = "firewall_mode_v2"
-        private const val KEY_TOR_MODE = "tor_mode"
-        private const val KEY_EXTERNAL_HOST = "external_host"
-        private const val KEY_EXTERNAL_SOCKS_PORT = "external_socks_port"
         private const val KEY_HOME_URL = "home_url"
         private const val KEY_CURSOR_SPEED = "cursor_speed"
-        private const val KEY_DESKTOP_MODE = "desktop_mode_v2"
         private const val KEY_VIDEO_BOOST = "video_boost_mode"
         private const val KEY_FORCE_H264 = "force_h264_mode"
         private const val KEY_LOW_SPEC_720P = "low_spec_720p_mode"
@@ -109,5 +85,6 @@ class TorPrefs(context: Context) {
         private const val KEY_SNOWFLAKE_BRIDGE = "snowflake_bridge_enabled"
         private const val KEY_AUTO_HIDE_TOOLBAR = "auto_hide_toolbar"
         private const val KEY_EXO_VIA_TOR = "exo_player_via_tor"
+        private const val KEY_AUTO_LAUNCH_EXO = "auto_launch_exo_player"
     }
 }

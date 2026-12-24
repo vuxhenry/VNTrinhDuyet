@@ -1,5 +1,7 @@
 package com.vntrinhduyet.tv.ui
 
+import android.app.Activity
+import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -29,6 +31,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import com.vntrinhduyet.tv.util.VideoStreamDetector
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -62,6 +65,7 @@ class VideoPlayerActivity : AppCompatActivity() {
         val cookie = intent.getStringExtra(EXTRA_COOKIE).orEmpty()
         val title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
         val torHttpProxyPort = intent.getIntExtra(EXTRA_TOR_HTTP_PROXY_PORT, -1)
+        val autoLaunched = intent.getBooleanExtra(EXTRA_AUTO_LAUNCHED, false)
 
         if (streamUrl.isBlank()) {
             finish()
@@ -109,7 +113,7 @@ class VideoPlayerActivity : AppCompatActivity() {
         root.addView(tvOverlayStatus)
         setContentView(root)
 
-        initPlayer(streamUrl, referer, userAgent, cookie, title, torHttpProxyPort)
+        initPlayer(streamUrl, referer, userAgent, cookie, title, torHttpProxyPort, autoLaunched)
     }
 
     private fun initPlayer(
@@ -118,7 +122,8 @@ class VideoPlayerActivity : AppCompatActivity() {
         userAgent: String,
         cookie: String,
         title: String,
-        torHttpProxyPort: Int
+        torHttpProxyPort: Int,
+        autoLaunched: Boolean
     ) {
         val headers = mutableMapOf<String, String>()
         if (referer.isNotBlank()) headers["Referer"] = referer
@@ -155,6 +160,20 @@ class VideoPlayerActivity : AppCompatActivity() {
             .build()
 
         exo.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (autoLaunched && (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED)) {
+                    val dur = exo.duration
+                    if (dur != C.TIME_UNSET && dur in 1L until VideoStreamDetector.MIN_MOVIE_DURATION_MS) {
+                        exo.stop()
+                        setResult(
+                            RESULT_SHORT_AD_DETECTED,
+                            Intent().putExtra(EXTRA_STREAM_URL, streamUrl)
+                        )
+                        finish()
+                    }
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 Toast.makeText(
                     this@VideoPlayerActivity,
@@ -255,6 +274,8 @@ class VideoPlayerActivity : AppCompatActivity() {
         const val EXTRA_COOKIE = "cookie"
         const val EXTRA_TITLE = "title"
         const val EXTRA_TOR_HTTP_PROXY_PORT = "tor_http_proxy_port"
+        const val EXTRA_AUTO_LAUNCHED = "auto_launched"
+        const val RESULT_SHORT_AD_DETECTED = Activity.RESULT_FIRST_USER + 1
     }
 }
 

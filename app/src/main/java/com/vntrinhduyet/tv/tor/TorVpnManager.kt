@@ -27,8 +27,6 @@ import kotlinx.coroutines.launch
 import org.torproject.jni.TorService
 import java.io.File
 import java.net.HttpURLConnection
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.net.URL
 import kotlin.math.abs
 
@@ -39,7 +37,6 @@ sealed class TorState {
     data class Connected(
         val socksPort: Int,
         val httpBridgePort: Int,
-        val mode: TorMode,
         val isNativeHttpTunnel: Boolean = false
     ) : TorState()
     data class Error(val message: String) : TorState()
@@ -47,7 +44,7 @@ sealed class TorState {
 
 /**
  * Coordinates the embedded TorService (tor-android) via LocalBinder + LocalBroadcastManager,
- * or an external Tor/Orbot SOCKS5 proxy, routes WebView traffic through LocalHttpToSocksBridge,
+ * routes WebView traffic through Tor's native HTTPTunnelPort (or LocalHttpToSocksBridge fallback),
  * and applies/clears WebView ProxyController rules.
  *
  * Strictly no-logging & safe lifecycle (never kills libtor.so mid-bootstrap).
@@ -134,11 +131,7 @@ class TorVpnManager(
     fun startTor() {
         prefs.torEnabled = true
         pollJob?.cancel()
-
-        when (prefs.torMode) {
-            TorMode.EMBEDDED -> startEmbeddedTor(usePort443Only = prefs.firewallMode)
-            TorMode.EXTERNAL_PROXY -> startExternalTorProxy()
-        }
+        startEmbeddedTor(usePort443Only = prefs.firewallMode)
     }
 
     fun stopTor() {
@@ -167,7 +160,7 @@ class TorVpnManager(
             delay(2_500L)
             clearTorDirectoryCache()
             delay(400L)
-            if (prefs.torEnabled && prefs.torMode == TorMode.EMBEDDED) {
+            if (prefs.torEnabled) {
                 startEmbeddedTor(usePort443Only = prefs.firewallMode)
             }
         }
@@ -177,10 +170,6 @@ class TorVpnManager(
         scope.launch {
             if (_state.value !is TorState.Connected) {
                 onResult(false, "VPN TOR chưa kết nối.")
-                return@launch
-            }
-            if (prefs.torMode == TorMode.EXTERNAL_PROXY) {
-                onResult(true, "Đang dùng Proxy ngoài — hãy đổi mạch trong ứng dụng Orbot/Tor.")
                 return@launch
             }
             val control = torService?.torControlConnection
@@ -380,7 +369,7 @@ class TorVpnManager(
         pollJob?.cancel()
         pollJob = scope.launch {
             var elapsedSec = 0
-            while (isActive && prefs.torEnabled && prefs.torMode == TorMode.EMBEDDED) {
+            while (isActive && prefs.torEnabled) {
                 if (_state.value is TorState.Connected) break
 
                 val svc = torService
@@ -419,7 +408,7 @@ class TorVpnManager(
                 if (elapsedSec >= 100) {
                     val curProgress = (_state.value as? TorState.Bootstrapping)?.progress ?: 0
                     _state.value = TorState.Error(
-                        "Kết nối Tor quá thời gian (đang ở $curProgress%). Mạng hiện tại có thể đang chặn Tor trực tiếp — hãy thử bật 'Chế độ vượt tường lửa' hoặc dùng Proxy Tor/Orbot ngoài."
+                        "Kết nối Tor quá thời gian (đang ở $curProgress%). Mạng hiện tại có thể đang chặn Tor trực tiếp — hãy thử bật 'Cầu nối Snowflake' hoặc 'Chế độ vượt tường lửa'."
                     )
                     break
                 }
@@ -465,35 +454,10 @@ class TorVpnManager(
                 _state.value = TorState.Connected(
                     socksPort = socksPort,
                     httpBridgePort = targetHttpPort,
-                    mode = TorMode.EMBEDDED,
                     isNativeHttpTunnel = usingNativeTunnel
                 )
             } catch (e: Exception) {
                 _state.value = TorState.Error("Lỗi thiết lập proxy Tor: ${e.message}")
-            }
-        }
-    }
-
-    private fun startExternalTorProxy() {
-        val host = prefs.externalHost
-        val port = prefs.externalSocksPort
-        _state.value = TorState.Starting("Đang kết nối tới Proxy Tor $host:$port…")
-
-        pollJob = scope.launch {
-            try {
-                Socket().use { testSocket ->
-                    testSocket.connect(InetSocketAddress(host, port), 5_000)
-                }
-                val httpPort = bridge.start(host, port)
-                applyWebViewProxy("127.0.0.1", httpPort)
-                _state.value = TorState.Connected(
-                    socksPort = port,
-                    httpBridgePort = httpPort,
-                    mode = TorMode.EXTERNAL_PROXY
-                )
-            } catch (e: Exception) {
-                val msg = "Không thể kết nối tới $host:$port. Hãy chắc chắn Orbot/Tor đang chạy."
-                _state.value = TorState.Error(msg)
             }
         }
     }
