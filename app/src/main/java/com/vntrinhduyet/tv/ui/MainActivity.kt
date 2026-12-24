@@ -1,0 +1,570 @@
+package com.vntrinhduyet.tv.ui
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.Bundle
+import android.util.Patterns
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebStorage
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.WebViewDatabase
+import android.widget.FrameLayout
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import com.vntrinhduyet.tv.R
+import com.vntrinhduyet.tv.cursor.CursorController
+import com.vntrinhduyet.tv.databinding.ActivityMainBinding
+import com.vntrinhduyet.tv.ota.OtaUpdateManager
+import com.vntrinhduyet.tv.tor.TorPrefs
+import com.vntrinhduyet.tv.tor.TorState
+import com.vntrinhduyet.tv.tor.TorVpnManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import java.net.URLEncoder
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityMainBinding
+    private lateinit var prefs: TorPrefs
+    private lateinit var torManager: TorVpnManager
+    private lateinit var cursorController: CursorController
+
+    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    private var isPageLoading = false
+    private var isTypingInWebInput = false
+    private var customFullscreenView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var lastBackPressMs = 0L
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        prefs = TorPrefs(this)
+        torManager = TorVpnManager(this, prefs)
+
+        setupWebView()
+        wipeAllBrowsingData()
+        setupVirtualCursor()
+        setupToolbar()
+        setupQuickBookmarks()
+        setupImeListener()
+        observeTorState()
+
+        if (prefs.autoStartTor) {
+            torManager.startTor()
+        }
+
+        // Silently check OTA updates from MyApps after startup
+        uiScope.launch {
+            delay(3_000L)
+            OtaUpdateManager.checkForUpdate(this@MainActivity, uiScope, silentIfUpToDate = true)
+        }
+
+        loadUrlOrSearch(prefs.homeUrl)
+        // Start with cursor mode ready after initial toolbar focus
+        binding.etUrl.requestFocus()
+        updateCursorModeUi(false)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupWebView() {
+        val wv = binding.webView
+        wv.setBackgroundColor(Color.parseColor("#0B0F19"))
+
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            builtInZoomControls = false
+            displayZoomControls = false
+            mediaPlaybackRequiresUserGesture = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            cacheMode = WebSettings.LOAD_NO_CACHE
+            @Suppress("DEPRECATION")
+            saveFormData = false
+            applyUserAgent(this, prefs.desktopMode)
+        }
+
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val url = request?.url?.toString() ?: return false
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    return false
+                }
+                return true
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                isPageLoading = true
+                binding.btnReload.setImageResource(R.drawable.ic_stop)
+                binding.progressBar.visibility = View.VISIBLE
+                if (!url.isNullOrBlank() && !binding.etUrl.hasFocus()) {
+                    binding.etUrl.setText(url)
+                }
+                updateSecurityIcon(url)
+                updateNavButtons()
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                isPageLoading = false
+                binding.btnReload.setImageResource(R.drawable.ic_refresh)
+                binding.progressBar.visibility = View.GONE
+                if (!url.isNullOrBlank() && !binding.etUrl.hasFocus()) {
+                    binding.etUrl.setText(url)
+                }
+                updateSecurityIcon(url)
+                updateNavButtons()
+            }
+        }
+
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                binding.progressBar.progress = newProgress
+                if (newProgress >= 100) {
+                    binding.progressBar.visibility = View.GONE
+                } else {
+                    binding.progressBar.visibility = View.VISIBLE
+                }
+            }
+
+            override fun onReceivedTitle(view: WebView?, title: String?) {
+                binding.tvPageTitle.text = title.orEmpty()
+            }
+
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view == null) return
+                customFullscreenView?.let { (window.decorView as ViewGroup).removeView(it) }
+                customFullscreenView = view
+                customViewCallback = callback
+                (window.decorView as ViewGroup).addView(
+                    view,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+            }
+
+            override fun onHideCustomView() {
+                customFullscreenView?.let {
+                    (window.decorView as ViewGroup).removeView(it)
+                }
+                customFullscreenView = null
+                customViewCallback?.onCustomViewHidden()
+                customViewCallback = null
+            }
+        }
+    }
+
+    private fun applyUserAgent(settings: WebSettings, desktopMode: Boolean) {
+        settings.userAgentString = if (desktopMode) {
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        } else {
+            WebSettings.getDefaultUserAgent(this)
+        }
+    }
+
+    private fun setupVirtualCursor() {
+        cursorController = CursorController(
+            cursorView = binding.virtualCursorView,
+            webView = binding.webView,
+            onRequestToolbarFocus = {
+                exitWebInputMode(clearFocus = false)
+                updateCursorModeUi(false)
+                binding.etUrl.requestFocus()
+            },
+            onWebInputFocusChanged = { isEditable ->
+                if (isEditable) {
+                    enterWebInputMode()
+                } else if (isTypingInWebInput) {
+                    exitWebInputMode(clearFocus = false)
+                }
+            }
+        )
+        cursorController.speedLevel = prefs.cursorSpeed
+    }
+
+    private fun setupImeListener() {
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, insets ->
+            val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+            if (!imeVisible && isTypingInWebInput) {
+                isTypingInWebInput = false
+                if (!binding.etUrl.hasFocus()) {
+                    updateCursorModeUi(true)
+                }
+            }
+            ViewCompat.onApplyWindowInsets(view, insets)
+        }
+    }
+
+    private fun enterWebInputMode() {
+        isTypingInWebInput = true
+        cursorController.stopMovement()
+        binding.virtualCursorView.isCursorActive = false
+        binding.webView.requestFocus()
+        binding.tvHintBar.text =
+            "Đang nhập liệu trên trang web: Dùng D-pad gõ trên bàn phím • Nhấn BACK để đóng bàn phím & quay lại con trỏ ảo"
+
+        binding.webView.post {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(binding.webView, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    private fun exitWebInputMode(clearFocus: Boolean) {
+        if (!isTypingInWebInput) return
+        isTypingInWebInput = false
+        hideKeyboard()
+        if (clearFocus) {
+            binding.webView.evaluateJavascript("if (document.activeElement) document.activeElement.blur();", null)
+        }
+        updateCursorModeUi(true)
+    }
+
+    private fun setupToolbar() {
+        binding.btnBack.setOnClickListener {
+            if (binding.webView.canGoBack()) {
+                binding.webView.goBack()
+            }
+        }
+
+        binding.btnForward.setOnClickListener {
+            if (binding.webView.canGoForward()) {
+                binding.webView.goForward()
+            }
+        }
+
+        binding.btnReload.setOnClickListener {
+            if (isPageLoading) {
+                binding.webView.stopLoading()
+            } else {
+                binding.webView.reload()
+            }
+        }
+
+        binding.btnHome.setOnClickListener {
+            loadUrlOrSearch(prefs.homeUrl)
+            enterCursorMode()
+        }
+
+        binding.etUrl.setOnEditorActionListener { _, actionId, event ->
+            val isEnter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE || isEnter) {
+                submitUrlInput()
+                true
+            } else {
+                false
+            }
+        }
+
+        binding.btnGo.setOnClickListener {
+            submitUrlInput()
+        }
+
+        binding.btnCursorMode.setOnClickListener {
+            if (cursorController.isActive) {
+                updateCursorModeUi(false)
+                binding.etUrl.requestFocus()
+            } else {
+                enterCursorMode()
+            }
+        }
+
+        binding.btnTorStatus.setOnClickListener {
+            openTorSettingsDialog()
+        }
+
+        binding.btnSettings.setOnClickListener {
+            openTorSettingsDialog()
+        }
+    }
+
+    private fun setupQuickBookmarks() {
+        val bookmarks = mapOf(
+            binding.chipCheckTor to TorPrefs.TOR_CHECK_URL,
+            binding.chipDuckDuckGo to "https://duckduckgo.com",
+            binding.chipWikipedia to "https://vi.wikipedia.org",
+            binding.chipGoogle to "https://www.google.com",
+            binding.chipVnExpress to "https://vnexpress.net"
+        )
+        bookmarks.forEach { (chip, url) ->
+            chip.setOnClickListener {
+                loadUrlOrSearch(url)
+                enterCursorMode()
+            }
+            // Pressing DPAD_DOWN from the bookmarks bar smoothly enters Virtual Cursor Mode
+            chip.setOnKeyListener { _, keyCode, event ->
+                if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
+                    enterCursorMode()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    private fun observeTorState() {
+        uiScope.launch {
+            torManager.state.collectLatest { state ->
+                when (state) {
+                    is TorState.Off -> {
+                        binding.tvTorStatus.text = getString(R.string.tor_status_off)
+                        binding.torStatusDot.setBackgroundColor(
+                            ContextCompat.getColor(this@MainActivity, R.color.tv_text_secondary)
+                        )
+                        binding.torBanner.visibility = View.GONE
+                        binding.virtualCursorView.isTorConnected = false
+                    }
+                    is TorState.Starting -> {
+                        binding.tvTorStatus.text = getString(R.string.tor_status_connecting)
+                        binding.torStatusDot.setBackgroundColor(
+                            ContextCompat.getColor(this@MainActivity, R.color.tor_amber)
+                        )
+                        binding.torBanner.visibility = View.VISIBLE
+                        binding.tvTorBannerText.text = state.message
+                        binding.virtualCursorView.isTorConnected = false
+                    }
+                    is TorState.Bootstrapping -> {
+                        binding.tvTorStatus.text = "TOR: ${state.progress}%"
+                        binding.torStatusDot.setBackgroundColor(
+                            ContextCompat.getColor(this@MainActivity, R.color.tor_amber)
+                        )
+                        binding.torBanner.visibility = View.VISIBLE
+                        binding.tvTorBannerText.text = "VPN TOR (${state.progress}%): ${state.summary}"
+                        binding.virtualCursorView.isTorConnected = false
+                    }
+                    is TorState.Connected -> {
+                        binding.tvTorStatus.text = getString(R.string.tor_status_on)
+                        binding.torStatusDot.setBackgroundColor(
+                            ContextCompat.getColor(this@MainActivity, R.color.tor_green)
+                        )
+                        binding.torBanner.visibility = View.GONE
+                        binding.virtualCursorView.isTorConnected = true
+                        Toast.makeText(
+                            this@MainActivity,
+                            "VPN TOR đã kết nối! Lưu lượng trình duyệt đang đi qua Tor.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    is TorState.Error -> {
+                        binding.tvTorStatus.text = getString(R.string.tor_status_error)
+                        binding.torStatusDot.setBackgroundColor(
+                            ContextCompat.getColor(this@MainActivity, R.color.tor_red)
+                        )
+                        binding.torBanner.visibility = View.GONE
+                        binding.virtualCursorView.isTorConnected = false
+                        Toast.makeText(this@MainActivity, state.message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun submitUrlInput() {
+        val raw = binding.etUrl.text?.toString()?.trim().orEmpty()
+        if (raw.isEmpty()) return
+        hideKeyboard()
+        loadUrlOrSearch(raw)
+        enterCursorMode()
+    }
+
+    private fun loadUrlOrSearch(input: String) {
+        val trimmed = input.trim()
+        val finalUrl = when {
+            trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+
+            trimmed.endsWith(".onion", ignoreCase = true) ||
+                trimmed.contains(".onion/", ignoreCase = true) -> "http://$trimmed"
+
+            !trimmed.contains(" ") &&
+                (Patterns.WEB_URL.matcher(trimmed).matches() || trimmed.contains(".")) -> "https://$trimmed"
+
+            else -> {
+                val encoded = URLEncoder.encode(trimmed, "UTF-8")
+                "https://duckduckgo.com/?q=$encoded"
+            }
+        }
+        binding.etUrl.setText(finalUrl)
+        binding.webView.loadUrl(finalUrl)
+    }
+
+    private fun enterCursorMode() {
+        hideKeyboard()
+        currentFocus?.clearFocus()
+        updateCursorModeUi(true)
+    }
+
+    private fun updateCursorModeUi(active: Boolean) {
+        cursorController.setActive(active)
+        binding.btnCursorMode.isSelected = active
+        binding.tvHintBar.text = getString(
+            if (active) R.string.hint_cursor_active else R.string.hint_toolbar_active
+        )
+    }
+
+    private fun updateSecurityIcon(url: String?) {
+        val tintColor = when {
+            url.orEmpty().contains(".onion", ignoreCase = true) -> R.color.tor_purple
+            url.orEmpty().startsWith("https://", ignoreCase = true) -> R.color.tor_green
+            else -> R.color.tv_text_secondary
+        }
+        binding.ivSecurityIcon.setColorFilter(ContextCompat.getColor(this, tintColor))
+    }
+
+    private fun updateNavButtons() {
+        binding.btnBack.alpha = if (binding.webView.canGoBack()) 1.0f else 0.4f
+        binding.btnForward.alpha = if (binding.webView.canGoForward()) 1.0f else 0.4f
+    }
+
+    private fun openTorSettingsDialog() {
+        cursorController.stopMovement()
+        val dialog = TorSettingsDialog(
+            context = this,
+            prefs = prefs,
+            torManager = torManager,
+            onCursorSpeedChanged = { speed ->
+                cursorController.speedLevel = speed
+            },
+            onDesktopModeChanged = { desktop ->
+                applyUserAgent(binding.webView.settings, desktop)
+                binding.webView.reload()
+            },
+            onOpenUrl = { url ->
+                loadUrlOrSearch(url)
+                enterCursorMode()
+            },
+            onClearBrowsingData = {
+                wipeAllBrowsingData()
+            },
+            onCheckOtaUpdate = {
+                OtaUpdateManager.checkForUpdate(this, uiScope, silentIfUpToDate = false)
+            }
+        )
+        dialog.show()
+    }
+
+    private fun hideKeyboard() {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        val token = currentFocus?.windowToken ?: binding.webView.windowToken ?: binding.etUrl.windowToken
+        imm?.hideSoftInputFromWindow(token, 0)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // MENU button on TV remote toggles between Virtual Cursor Mode and Toolbar
+        if (event.keyCode == KeyEvent.KEYCODE_MENU && event.action == KeyEvent.ACTION_DOWN) {
+            if (isTypingInWebInput) {
+                exitWebInputMode(clearFocus = true)
+            }
+            if (cursorController.isActive) {
+                updateCursorModeUi(false)
+                binding.etUrl.requestFocus()
+            } else {
+                enterCursorMode()
+            }
+            return true
+        }
+
+        // Handle BACK button smartly for TV remote
+        if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+            if (isTypingInWebInput) {
+                exitWebInputMode(clearFocus = true)
+                return true
+            }
+            if (customFullscreenView != null) {
+                binding.webView.webChromeClient?.onHideCustomView()
+                return true
+            }
+            if (binding.webView.canGoBack()) {
+                binding.webView.goBack()
+                return true
+            }
+            if (!cursorController.isActive) {
+                enterCursorMode()
+                return true
+            }
+            val now = System.currentTimeMillis()
+            if (now - lastBackPressMs < 2000L) {
+                finish()
+            } else {
+                lastBackPressMs = now
+                Toast.makeText(this, "Nhấn BACK lần nữa để thoát trình duyệt", Toast.LENGTH_SHORT).show()
+            }
+            return true
+        }
+        if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN) {
+            return true
+        }
+
+        // While typing into a web input field, let D-pad & keys go directly to the soft keyboard / WebView
+        if (isTypingInWebInput) {
+            return super.dispatchKeyEvent(event)
+        }
+
+        // Route D-pad keys to Virtual Cursor Controller when active
+        if (cursorController.isActive && cursorController.handleKeyEvent(event)) {
+            return true
+        }
+
+        return super.dispatchKeyEvent(event)
+    }
+
+    /**
+     * Strictly wipes all browsing history, cache, cookies, WebStorage, and form data.
+     * Called on startup, on clear-data action, and on exit so no browsing history is ever retained.
+     */
+    private fun wipeAllBrowsingData() {
+        runCatching {
+            binding.webView.clearHistory()
+            binding.webView.clearCache(true)
+            binding.webView.clearFormData()
+            WebStorage.getInstance().deleteAllData()
+            WebViewDatabase.getInstance(this).apply {
+                clearFormData()
+                clearHttpAuthUsernamePassword()
+            }
+            CookieManager.getInstance().apply {
+                removeAllCookies(null)
+                flush()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        cursorController.stopMovement()
+        uiScope.cancel()
+        torManager.release()
+        wipeAllBrowsingData()
+        binding.webView.destroy()
+        super.onDestroy()
+    }
+}

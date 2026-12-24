@@ -1,0 +1,71 @@
+package com.vntrinhduyet.tv.tor
+
+import android.content.Context
+import android.content.SharedPreferences
+
+enum class TorMode {
+    EMBEDDED,
+    EXTERNAL_PROXY
+}
+
+class TorPrefs(context: Context) {
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("vn_trinh_duyet_prefs", Context.MODE_PRIVATE)
+
+    var torEnabled: Boolean
+        get() = prefs.getBoolean(KEY_TOR_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_TOR_ENABLED, value).apply()
+
+    var autoStartTor: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_START_TOR, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_START_TOR, value).apply()
+
+    /** Restrict Tor to standard HTTP/HTTPS ports 80 & 443 to bypass router/ISP blocks */
+    var firewallMode: Boolean
+        get() = prefs.getBoolean(KEY_FIREWALL_MODE, true)
+        set(value) = prefs.edit().putBoolean(KEY_FIREWALL_MODE, value).apply()
+
+    var torMode: TorMode
+        get() {
+            val name = prefs.getString(KEY_TOR_MODE, TorMode.EMBEDDED.name)
+            return runCatching { TorMode.valueOf(name ?: TorMode.EMBEDDED.name) }
+                .getOrDefault(TorMode.EMBEDDED)
+        }
+        set(value) = prefs.edit().putString(KEY_TOR_MODE, value.name).apply()
+
+    var externalHost: String
+        get() = prefs.getString(KEY_EXTERNAL_HOST, "127.0.0.1") ?: "127.0.0.1"
+        set(value) = prefs.edit().putString(KEY_EXTERNAL_HOST, value.trim().ifEmpty { "127.0.0.1" }).apply()
+
+    var externalSocksPort: Int
+        get() = prefs.getInt(KEY_EXTERNAL_SOCKS_PORT, 9050)
+        set(value) = prefs.edit().putInt(KEY_EXTERNAL_SOCKS_PORT, value.coerceIn(1, 65535)).apply()
+
+    var homeUrl: String
+        get() = prefs.getString(KEY_HOME_URL, DEFAULT_HOME_URL) ?: DEFAULT_HOME_URL
+        set(value) = prefs.edit().putString(KEY_HOME_URL, value.trim().ifEmpty { DEFAULT_HOME_URL }).apply()
+
+    /** 1 = Chậm, 2 = Bình thường, 3 = Nhanh */
+    var cursorSpeed: Int
+        get() = prefs.getInt(KEY_CURSOR_SPEED, 2).coerceIn(1, 3)
+        set(value) = prefs.edit().putInt(KEY_CURSOR_SPEED, value.coerceIn(1, 3)).apply()
+
+    var desktopMode: Boolean
+        get() = prefs.getBoolean(KEY_DESKTOP_MODE, true)
+        set(value) = prefs.edit().putBoolean(KEY_DESKTOP_MODE, value).apply()
+
+    companion object {
+        const val DEFAULT_HOME_URL = "https://duckduckgo.com"
+        const val TOR_CHECK_URL = "https://check.torproject.org"
+
+        private const val KEY_TOR_ENABLED = "tor_enabled"
+        private const val KEY_AUTO_START_TOR = "auto_start_tor"
+        private const val KEY_FIREWALL_MODE = "firewall_mode"
+        private const val KEY_TOR_MODE = "tor_mode"
+        private const val KEY_EXTERNAL_HOST = "external_host"
+        private const val KEY_EXTERNAL_SOCKS_PORT = "external_socks_port"
+        private const val KEY_HOME_URL = "home_url"
+        private const val KEY_CURSOR_SPEED = "cursor_speed"
+        private const val KEY_DESKTOP_MODE = "desktop_mode"
+    }
+}

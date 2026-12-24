@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tv_bg">#0B0F19</color>
+    <color name="tv_surface">#111827</color>
+    <color name="tv_card">#1E293B</color>
+    <color name="tv_card_focused">#26354D</color>
+    <color name="tv_border">#334155</color>
+    <color name="tv_focus_stroke">#38BDF8</color>
+    <color name="tv_text_primary">#F8FAFC</color>
+    <color name="tv_text_secondary">#94A3B8</color>
+    <color name="tor_purple">#A855F7</color>
+    <color name="tor_purple_dark">#581C87</color>
+    <color name="tor_green">#22C55E</color>
+    <color name="tor_green_bg">#14532D</color>
+    <color name="tor_amber">#F59E0B</color>
+    <color name="tor_amber_bg">#78350F</color>
+    <color name="tor_red">#EF4444</color>
+    <color name="tor_red_bg">#7F1D1D</color>
+</resources>

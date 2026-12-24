@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Focused + Selected: Bright gold border + vivid purple-blue fill -->
+    <item android:state_focused="true" android:state_selected="true">
+        <shape android:shape="rectangle">
+            <solid android:color="#6D28D9" />
+            <stroke android:width="3.5dp" android:color="#FACC15" />
+            <corners android:radius="10dp" />
+        </shape>
+    </item>
+    <!-- Focused: Bright gold border + vivid blue fill -->
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <solid android:color="#1D4ED8" />
+            <stroke android:width="3.5dp" android:color="#FACC15" />
+            <corners android:radius="10dp" />
+        </shape>
+    </item>
+    <!-- Selected (not focused): Deep Tor purple -->
+    <item android:state_selected="true">
+        <shape android:shape="rectangle">
+            <solid android:color="#4C1D95" />
+            <stroke android:width="1.5dp" android:color="#C084FC" />
+            <corners android:radius="10dp" />
+        </shape>
+    </item>
+    <!-- Pressed -->
+    <item android:state_pressed="true">
+        <shape android:shape="rectangle">
+            <solid android:color="#334155" />
+            <stroke android:width="2dp" android:color="#FACC15" />
+            <corners android:radius="10dp" />
+        </shape>
+    </item>
+    <!-- Default -->
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#1E293B" />
+            <stroke android:width="1dp" android:color="#475569" />
+            <corners android:radius="10dp" />
+        </shape>
+    </item>
+</selector>
