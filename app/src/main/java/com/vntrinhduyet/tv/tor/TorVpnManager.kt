@@ -1,10 +1,13 @@
 package com.vntrinhduyet.tv.tor
 
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import androidx.core.content.ContextCompat
+import android.content.ServiceConnection
+import android.os.IBinder
+import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
@@ -33,26 +36,29 @@ sealed class TorState {
 }
 
 /**
- * Coordinates the isolated TorService (android:process=":tor") or external Tor SOCKS5 proxy,
- * manages the local HTTP-to-SOCKS5 bridge, and applies/clears WebView ProxyController rules.
+ * Coordinates the embedded TorService (tor-android) via LocalBinder + LocalBroadcastManager,
+ * or an external Tor/Orbot SOCKS5 proxy, routes WebView traffic through LocalHttpToSocksBridge,
+ * and applies/clears WebView ProxyController rules.
  *
- * Crash-isolated & no-logging:
- * - Runs TorService in its own `:tor` process so native Tor memory spikes never close the browser.
- * - Never kills Tor mid-bootstrap; waits cleanly for TorService STATUS_ON broadcasts.
+ * Strictly no-logging & safe lifecycle (never kills libtor.so mid-bootstrap).
  */
 class TorVpnManager(
     context: Context,
     private val prefs: TorPrefs
 ) {
     private val appContext = context.applicationContext
+    private val localBroadcast = LocalBroadcastManager.getInstance(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val bridge = LocalHttpToSocksBridge()
 
     private val _state = MutableStateFlow<TorState>(TorState.Off)
     val state: StateFlow<TorState> = _state.asStateFlow()
 
+    @Volatile
+    private var torService: TorService? = null
+    private var isBound = false
     private var receiverRegistered = false
-    private var monitorJob: Job? = null
+    private var pollJob: Job? = null
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -62,19 +68,19 @@ class TorVpnManager(
                     val status = intent.getStringExtra(TorService.EXTRA_STATUS) ?: return
                     when (status) {
                         TorService.STATUS_ON -> {
-                            monitorJob?.cancel()
+                            pollJob?.cancel()
                             onEmbeddedTorReady()
                         }
                         TorService.STATUS_STARTING -> {
-                            if (_state.value !is TorState.Connected) {
-                                _state.value = TorState.Bootstrapping(25, "Đang kết nối tới mạng Tor…")
+                            if (_state.value !is TorState.Connected && _state.value !is TorState.Bootstrapping) {
+                                _state.value = TorState.Bootstrapping(5, "Đang khởi tạo kết nối Tor…")
                             }
                         }
                         TorService.STATUS_STOPPING -> {
                             if (prefs.torEnabled && _state.value !is TorState.Connected) {
-                                monitorJob?.cancel()
+                                pollJob?.cancel()
                                 _state.value = TorState.Error(
-                                    "Dịch vụ Tor đã dừng đột ngột. Hãy thử nhấn 'Xóa cache Tor & Kết nối lại'."
+                                    "Dịch vụ Tor đã dừng. Hãy thử nhấn 'Xóa cache Tor & Kết nối lại'."
                                 )
                             }
                         }
@@ -87,16 +93,32 @@ class TorVpnManager(
                 }
                 TorService.ACTION_ERROR -> {
                     val err = intent.getStringExtra(Intent.EXTRA_TEXT) ?: "Lỗi kết nối Tor"
-                    monitorJob?.cancel()
+                    pollJob?.cancel()
                     _state.value = TorState.Error(err)
                 }
             }
         }
     }
 
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val binder = service as? TorService.LocalBinder
+            torService = binder?.service
+            isBound = torService != null
+            if (isBound) {
+                startBootstrapPolling()
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            torService = null
+            isBound = false
+        }
+    }
+
     fun startTor() {
         prefs.torEnabled = true
-        monitorJob?.cancel()
+        pollJob?.cancel()
 
         when (prefs.torMode) {
             TorMode.EMBEDDED -> startEmbeddedTor(usePort443Only = prefs.firewallMode)
@@ -106,8 +128,8 @@ class TorVpnManager(
 
     fun stopTor() {
         prefs.torEnabled = false
-        monitorJob?.cancel()
-        monitorJob = null
+        pollJob?.cancel()
+        pollJob = null
 
         bridge.stop()
         clearWebViewProxy()
@@ -116,18 +138,18 @@ class TorVpnManager(
     }
 
     /**
-     * Safely stops Tor, waits for clean shutdown, clears stale consensus/cert cache, and reconnects.
+     * Cleanly stops Tor, waits for TorService runLock release, clears Tor cache, and restarts.
      */
     fun resetTorCacheAndReconnect() {
         prefs.torEnabled = true
-        monitorJob?.cancel()
+        pollJob?.cancel()
         bridge.stop()
         clearWebViewProxy()
         stopEmbeddedServiceOnly()
 
-        monitorJob = scope.launch {
-            _state.value = TorState.Starting("Đang dừng Tor và làm mới dữ liệu chứng chỉ…")
-            delay(2_200L)
+        pollJob = scope.launch {
+            _state.value = TorState.Starting("Đang dừng Tor và làm mới bộ đệm chứng chỉ…")
+            delay(2_500L)
             clearTorDirectoryCache()
             delay(400L)
             if (prefs.torEnabled && prefs.torMode == TorMode.EMBEDDED) {
@@ -137,24 +159,38 @@ class TorVpnManager(
     }
 
     fun requestNewIdentity(onResult: (Boolean, String) -> Unit) {
-        if (_state.value !is TorState.Connected) {
-            onResult(false, "VPN TOR chưa kết nối.")
-            return
+        scope.launch {
+            if (_state.value !is TorState.Connected) {
+                onResult(false, "VPN TOR chưa kết nối.")
+                return@launch
+            }
+            if (prefs.torMode == TorMode.EXTERNAL_PROXY) {
+                onResult(true, "Đang dùng Proxy ngoài — hãy đổi mạch trong ứng dụng Orbot/Tor.")
+                return@launch
+            }
+            val control = torService?.torControlConnection
+            if (control != null) {
+                runCatching {
+                    control.signal("NEWNYM")
+                }.onSuccess {
+                    onResult(true, "Đã đổi mạch Tor (IP mới) thành công!")
+                }.onFailure { e ->
+                    onResult(false, "Lỗi đổi mạch Tor: ${e.message}")
+                }
+            } else {
+                resetTorCacheAndReconnect()
+                onResult(true, "Đang khởi tạo lại mạch Tor (IP mới)…")
+            }
         }
-        if (prefs.torMode == TorMode.EXTERNAL_PROXY) {
-            onResult(true, "Đang dùng Proxy ngoài — hãy đổi mạch trong ứng dụng Orbot/Tor.")
-            return
-        }
-        resetTorCacheAndReconnect()
-        onResult(true, "Đang khởi tạo lại mạch Tor (IP mới)…")
     }
 
     private fun stopEmbeddedServiceOnly() {
+        if (isBound) {
+            runCatching { appContext.unbindService(serviceConnection) }
+            isBound = false
+        }
+        torService = null
         runCatching {
-            val stopIntent = Intent(appContext, TorService::class.java).apply {
-                action = TorService.ACTION_STOP
-            }
-            appContext.startService(stopIntent)
             appContext.stopService(Intent(appContext, TorService::class.java))
         }
         unregisterStatusReceiver()
@@ -177,50 +213,17 @@ class TorVpnManager(
         }
         runCatching {
             appContext.startService(intent)
+            appContext.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
         }.onFailure { e ->
             _state.value = TorState.Error("Không thể khởi động Tor: ${e.message}")
-            return
-        }
-
-        // Gentle progress monitor (never kills Tor mid-download!)
-        monitorJob?.cancel()
-        monitorJob = scope.launch {
-            var elapsedSec = 0
-            while (isActive && prefs.torEnabled && prefs.torMode == TorMode.EMBEDDED) {
-                if (_state.value is TorState.Connected) break
-
-                delay(1_000L)
-                elapsedSec++
-
-                // Update friendly progress estimate while waiting for TorService STATUS_ON
-                val stage = when {
-                    elapsedSec < 5 -> 15 to "Đang khởi tạo tiến trình Tor riêng biệt…"
-                    elapsedSec < 12 -> 35 to "Đang tải chứng chỉ & danh sách nút mạng Tor…"
-                    elapsedSec < 22 -> 60 to "Đang đồng bộ danh sách nút mạng Tor…"
-                    elapsedSec < 38 -> 80 to "Đang thiết lập mạch mã hóa Tor…"
-                    else -> 90 to "Đang hoàn tất kết nối Tor (${elapsedSec}s)…"
-                }
-                if (_state.value !is TorState.Connected && _state.value !is TorState.Error) {
-                    _state.value = TorState.Bootstrapping(stage.first, stage.second)
-                }
-
-                // After 120s, report timeout cleanly without crashing
-                if (elapsedSec >= 120) {
-                    _state.value = TorState.Error(
-                        "Kết nối Tor quá thời gian (120 giây). Hãy thử tắt/bật chế độ vượt tường lửa hoặc nhấn 'Xóa cache Tor & Kết nối lại'."
-                    )
-                    break
-                }
-            }
         }
     }
 
     /**
      * Minimal, 100% Tor 0.4.9-valid, low-RAM torrc:
-     * - Caps queue memory (MaxMemInQueues 64 MB) for low-RAM Google TV devices
-     * - Forces IPv4 to avoid broken IPv6 on TV Wi-Fi routers
-     * - Uses ONLY `FascistFirewall 1` when firewallMode is enabled (never combined with
-     *   ReachableAddresses/ReachableORAddresses, which causes Tor 0.4.9 config validation to fail!)
+     * - Caps queue memory (MaxMemInQueues 64 MB) for low-RAM Google TV
+     * - Forces IPv4 to avoid broken IPv6 on TV routers
+     * - Uses ONLY `FascistFirewall 1` when firewallMode is enabled (no conflicting directives)
      */
     private fun writeOptimizedTorrc(usePort443Only: Boolean) {
         runCatching {
@@ -239,27 +242,11 @@ class TorVpnManager(
         }
     }
 
-    private fun readConfiguredSocksPort(): Int {
-        return runCatching {
-            val defaults = TorService.getDefaultsTorrc(appContext)
-            if (defaults.exists()) {
-                defaults.readLines().forEach { line ->
-                    val trimmed = line.trim()
-                    if (trimmed.startsWith("SOCKSPort", ignoreCase = true)) {
-                        val portStr = trimmed.substringAfter(" ").trim().substringAfterLast(":")
-                        portStr.toIntOrNull()?.let { if (it in 1..65535) return it }
-                    }
-                }
-            }
-            9050
-        }.getOrDefault(9050)
-    }
-
     private fun clearTorDirectoryCache() {
         runCatching {
-            val torDir: File = TorService.getTorrc(appContext).parentFile ?: return
-            val dirs = listOf(torDir, File(torDir, "data"))
-            dirs.forEach { dir ->
+            val torDataDir: File? = TorService.getTorrc(appContext).parentFile
+            val torCacheDir = File(appContext.cacheDir, "TorService")
+            listOfNotNull(torDataDir, torCacheDir).forEach { dir ->
                 if (dir.exists() && dir.isDirectory) {
                     dir.listFiles()?.forEach { file ->
                         val name = file.name
@@ -276,28 +263,75 @@ class TorVpnManager(
         }
     }
 
-    private fun onEmbeddedTorReady() {
-        scope.launch {
-            val socksPort = readConfiguredSocksPort()
-            try {
-                // Verify SOCKS5 port is accepting connections
-                var connected = false
-                for (attempt in 1..6) {
-                    try {
-                        Socket().use { s ->
-                            s.connect(InetSocketAddress("127.0.0.1", socksPort), 2_000)
-                        }
-                        connected = true
+    private fun startBootstrapPolling() {
+        pollJob?.cancel()
+        pollJob = scope.launch {
+            var elapsedSec = 0
+            while (isActive && prefs.torEnabled && prefs.torMode == TorMode.EMBEDDED) {
+                if (_state.value is TorState.Connected) break
+
+                val svc = torService
+                if (svc != null) {
+                    val circuitReady = runCatching { svc.getInfo("status/circuit-established") }
+                        .getOrNull()?.trim() == "1"
+
+                    if (circuitReady && svc.socksPort > 0) {
+                        onEmbeddedTorReady()
                         break
-                    } catch (_: Exception) {
-                        delay(500L)
+                    }
+
+                    val bootstrapInfo = runCatching { svc.getInfo("status/bootstrap-phase") }.getOrNull()
+                    if (!bootstrapInfo.isNullOrBlank()) {
+                        val progress = Regex("PROGRESS=(\\d+)").find(bootstrapInfo)
+                            ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                        val summary = Regex("SUMMARY=\"([^\"]+)\"").find(bootstrapInfo)
+                            ?.groupValues?.getOrNull(1) ?: "Đang thiết lập mạch Tor…"
+
+                        if (progress >= 100 && svc.socksPort > 0) {
+                            onEmbeddedTorReady()
+                            break
+                        } else if (progress > 0) {
+                            _state.value = TorState.Bootstrapping(progress, translateBootstrapSummary(summary))
+                        }
                     }
                 }
-                if (!connected) {
-                    _state.value = TorState.Error("Tor đã khởi chạy nhưng cổng SOCKS5 ($socksPort) chưa phản hồi.")
-                    return@launch
-                }
 
+                delay(1_200L)
+                elapsedSec++
+
+                if (elapsedSec >= 100) {
+                    val curProgress = (_state.value as? TorState.Bootstrapping)?.progress ?: 0
+                    _state.value = TorState.Error(
+                        "Kết nối Tor quá thời gian (đang ở $curProgress%). Mạng hiện tại có thể đang chặn Tor trực tiếp — hãy thử bật 'Chế độ vượt tường lửa' hoặc dùng Proxy Tor/Orbot ngoài."
+                    )
+                    break
+                }
+            }
+        }
+    }
+
+    private fun translateBootstrapSummary(raw: String): String {
+        return when {
+            raw.contains("authority", ignoreCase = true) || raw.contains("keys", ignoreCase = true) ->
+                "Đang tải chứng chỉ máy chủ Tor…"
+            raw.contains("networkstatus", ignoreCase = true) || raw.contains("consensus", ignoreCase = true) ->
+                "Đang tải danh sách nút mạng Tor…"
+            raw.contains("descriptors", ignoreCase = true) ->
+                "Đang tải thông tin định tuyến Tor…"
+            raw.contains("circuit", ignoreCase = true) ->
+                "Đang xây dựng mạch mã hóa Tor…"
+            raw.contains("handshake", ignoreCase = true) ->
+                "Đang bắt tay mã hóa với nút Tor…"
+            else -> raw
+        }
+    }
+
+    private fun onEmbeddedTorReady() {
+        if (_state.value is TorState.Connected) return
+        scope.launch {
+            val svc = torService
+            val socksPort = svc?.socksPort?.takeIf { it > 0 } ?: 9050
+            try {
                 val httpPort = bridge.start("127.0.0.1", socksPort)
                 applyWebViewProxy("127.0.0.1", httpPort)
                 _state.value = TorState.Connected(
@@ -316,7 +350,7 @@ class TorVpnManager(
         val port = prefs.externalSocksPort
         _state.value = TorState.Starting("Đang kết nối tới Proxy Tor $host:$port…")
 
-        monitorJob = scope.launch {
+        pollJob = scope.launch {
             try {
                 Socket().use { testSocket ->
                     testSocket.connect(InetSocketAddress(host, port), 5_000)
@@ -364,18 +398,13 @@ class TorVpnManager(
             addAction(TorService.ACTION_STATUS)
             addAction(TorService.ACTION_ERROR)
         }
-        ContextCompat.registerReceiver(
-            appContext,
-            statusReceiver,
-            filter,
-            ContextCompat.RECEIVER_NOT_EXPORTED
-        )
+        localBroadcast.registerReceiver(statusReceiver, filter)
         receiverRegistered = true
     }
 
     private fun unregisterStatusReceiver() {
         if (!receiverRegistered) return
-        runCatching { appContext.unregisterReceiver(statusReceiver) }
+        runCatching { localBroadcast.unregisterReceiver(statusReceiver) }
         receiverRegistered = false
     }
 
