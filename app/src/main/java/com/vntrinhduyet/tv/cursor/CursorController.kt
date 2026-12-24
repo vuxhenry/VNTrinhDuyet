@@ -87,8 +87,8 @@ class CursorController(
 
                 val curX = cursorView.cursorX
                 val curY = cursorView.cursorY
-                val maxX = (cursorView.width - 1).coerceAtLeast(0).toFloat()
-                val maxY = (cursorView.height - 1).coerceAtLeast(0).toFloat()
+                val maxX = (cursorView.containerWidth - 1).coerceAtLeast(0).toFloat()
+                val maxY = (cursorView.containerHeight - 1).coerceAtLeast(0).toFloat()
 
                 val nextX = (curX + dirX * stepPx).coerceIn(0f, maxX)
                 val nextY = (curY + dirY * stepPx).coerceIn(0f, maxY)
@@ -347,7 +347,7 @@ class CursorController(
     fun performClickAtCursor() {
         val x = cursorView.cursorX
         val y = cursorView.cursorY
-        cursorView.triggerClickRipple()
+        cursorView.triggerClickPulse()
 
         if (!webView.hasFocus()) {
             webView.requestFocus()

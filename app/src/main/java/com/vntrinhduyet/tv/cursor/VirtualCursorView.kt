@@ -1,6 +1,5 @@
 package com.vntrinhduyet.tv.cursor
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -8,17 +7,19 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 
 /**
- * Hardware-accelerated virtual mouse cursor overlay for Google TV D-pad browsing.
+ * Ultra-lightweight 36dp x 36dp GPU-cached virtual cursor for Google TV.
  *
- * Performance optimizations for low-spec Google TV devices:
- * - 100% GPU hardware-accelerated (no LAYER_TYPE_SOFTWARE / no fullscreen software bitmap!)
- * - Auto-hides after 3.5s of inactivity so video playback (YouTube) has zero overlay overhead
- * - Crisp offset shadow path instead of expensive software blur shadowLayer
+ * Zero-redraw architecture:
+ * - Drawn ONCE into a tiny 36dp x 36dp hardware GPU texture (~5 KB VRAM vs 8-32 MB fullscreen).
+ * - Movement updates ONLY `translationX` and `translationY` on the RenderNode:
+ *   NEVER calls `invalidate()` or `onDraw()` during D-pad movement or scrolling!
+ * - Auto-hides after 3.5s of inactivity for zero overlay cost during video playback.
  */
 class VirtualCursorView @JvmOverloads constructor(
     context: Context,
@@ -30,6 +31,13 @@ class VirtualCursorView @JvmOverloads constructor(
         private set
     var cursorY: Float = 260f
         private set
+
+    private var boundsWidth: Int = 1280
+    private var boundsHeight: Int = 720
+    private var initializedPosition = false
+
+    val containerWidth: Int get() = boundsWidth
+    val containerHeight: Int get() = boundsHeight
 
     var isCursorActive: Boolean = true
         set(value) {
@@ -46,20 +54,16 @@ class VirtualCursorView @JvmOverloads constructor(
         set(value) {
             if (field != value) {
                 field = value
-                if (visibility == VISIBLE) invalidate()
+                invalidate() // Only redraws the tiny 36dp texture when Tor status changes
             }
         }
-
-    private var rippleRadius: Float = 0f
-    private var rippleAlpha: Int = 0
-    private var rippleAnimator: ValueAnimator? = null
 
     private val density = resources.displayMetrics.density
     private val autoHideHandler = Handler(Looper.getMainLooper())
     private var lastAutoHideScheduleMs = 0L
     private val autoHideRunnable = Runnable {
         if (isCursorActive) {
-            animate().alpha(0f).setDuration(250L).withEndAction {
+            animate().alpha(0f).setDuration(220L).withEndAction {
                 if (alpha == 0f) visibility = GONE
             }.start()
         }
@@ -84,50 +88,48 @@ class VirtualCursorView @JvmOverloads constructor(
     }
 
     private val accentDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(130, 168, 85, 247)
+        color = Color.argb(145, 168, 85, 247)
         style = Paint.Style.FILL
     }
 
-    private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#FACC15")
-        style = Paint.Style.STROKE
-        strokeWidth = 3f * density
-    }
-
     private val arrowPath = Path()
+    private val tipOffsetPx = 4f * density
 
     init {
         isFocusable = false
         isClickable = false
+        // Cache ONLY this tiny 36dp x 36dp cursor in a GPU texture — 0ms RenderNode translation!
+        setLayerType(LAYER_TYPE_HARDWARE, null)
         buildArrowPath()
     }
 
     private fun buildArrowPath() {
-        val s = 1.15f * density
+        val s = 1.12f * density
         arrowPath.reset()
-        arrowPath.moveTo(0f, 0f)
-        arrowPath.lineTo(0f, 22f * s)
-        arrowPath.lineTo(5.5f * s, 17f * s)
-        arrowPath.lineTo(10.5f * s, 26f * s)
-        arrowPath.lineTo(14f * s, 24.2f * s)
-        arrowPath.lineTo(9.2f * s, 15.2f * s)
-        arrowPath.lineTo(16.5f * s, 15.2f * s)
+        arrowPath.moveTo(tipOffsetPx, tipOffsetPx)
+        arrowPath.lineTo(tipOffsetPx, tipOffsetPx + 21f * s)
+        arrowPath.lineTo(tipOffsetPx + 5.2f * s, tipOffsetPx + 16.2f * s)
+        arrowPath.lineTo(tipOffsetPx + 10f * s, tipOffsetPx + 24.8f * s)
+        arrowPath.lineTo(tipOffsetPx + 13.4f * s, tipOffsetPx + 23f * s)
+        arrowPath.lineTo(tipOffsetPx + 8.8f * s, tipOffsetPx + 14.5f * s)
+        arrowPath.lineTo(tipOffsetPx + 15.8f * s, tipOffsetPx + 14.5f * s)
         arrowPath.close()
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        if (oldw == 0 && oldh == 0 && w > 0 && h > 0) {
-            cursorX = w * 0.5f
-            cursorY = h * 0.45f
-        } else if (w > 0 && h > 0) {
-            cursorX = cursorX.coerceIn(0f, (w - 1).toFloat())
-            cursorY = cursorY.coerceIn(0f, (h - 1).toFloat())
+    fun updateBounds(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        boundsWidth = width
+        boundsHeight = height
+        if (!initializedPosition) {
+            initializedPosition = true
+            setCursorPosition(width * 0.5f, height * 0.45f)
+        } else {
+            setCursorPosition(cursorX, cursorY)
         }
     }
 
     fun revealCursor() {
-        val now = android.os.SystemClock.uptimeMillis()
+        val now = SystemClock.uptimeMillis()
         if (visibility != VISIBLE || alpha < 1f) {
             autoHideHandler.removeCallbacks(autoHideRunnable)
             animate().cancel()
@@ -135,8 +137,7 @@ class VirtualCursorView @JvmOverloads constructor(
             visibility = VISIBLE
             lastAutoHideScheduleMs = now
             autoHideHandler.postDelayed(autoHideRunnable, AUTO_HIDE_DELAY_MS)
-        } else if (now - lastAutoHideScheduleMs > 600L) {
-            // Throttle rescheduling so 60Hz movement doesn't churn Handler queue every frame
+        } else if (now - lastAutoHideScheduleMs > 700L) {
             lastAutoHideScheduleMs = now
             autoHideHandler.removeCallbacks(autoHideRunnable)
             autoHideHandler.postDelayed(autoHideRunnable, AUTO_HIDE_DELAY_MS)
@@ -149,67 +150,49 @@ class VirtualCursorView @JvmOverloads constructor(
     }
 
     fun setCursorPosition(x: Float, y: Float) {
-        val maxX = (width - 1).coerceAtLeast(0).toFloat()
-        val maxY = (height - 1).coerceAtLeast(0).toFloat()
+        val maxX = (boundsWidth - 1).coerceAtLeast(0).toFloat()
+        val maxY = (boundsHeight - 1).coerceAtLeast(0).toFloat()
         val clampedX = x.coerceIn(0f, maxX)
         val clampedY = y.coerceIn(0f, maxY)
         revealCursor()
-        // Avoid redundant fullscreen overlay redraws when cursor is pinned at the edge during scrolling
-        if (clampedX != cursorX || clampedY != cursorY) {
+        if (clampedX != cursorX || clampedY != cursorY || translationX != clampedX - tipOffsetPx) {
             cursorX = clampedX
             cursorY = clampedY
-            invalidate()
+            // Pure GPU RenderNode translation — ZERO onDraw() / ZERO invalidate()!
+            translationX = clampedX - tipOffsetPx
+            translationY = clampedY - tipOffsetPx
         }
     }
 
-    fun triggerClickRipple() {
+    fun triggerClickPulse() {
         revealCursor()
-        rippleAnimator?.cancel()
-        ripplePaint.color = if (isTorConnected) {
-            Color.parseColor("#C084FC")
-        } else {
-            Color.parseColor("#FACC15")
-        }
-        rippleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 220L
-            interpolator = DecelerateInterpolator()
-            addUpdateListener { anim ->
-                val frac = anim.animatedValue as Float
-                rippleRadius = (4f + 20f * frac) * density
-                rippleAlpha = ((1f - frac) * 220).toInt().coerceIn(0, 255)
-                invalidate()
-            }
-            start()
-        }
+        animate().cancel()
+        scaleX = 0.80f
+        scaleY = 0.80f
+        animate()
+            .scaleX(1.0f)
+            .scaleY(1.0f)
+            .setDuration(140L)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (rippleAlpha > 0) {
-            ripplePaint.alpha = rippleAlpha
-            canvas.drawCircle(cursorX, cursorY, rippleRadius, ripplePaint)
-        }
-
-        canvas.save()
-        canvas.translate(cursorX, cursorY)
-
         if (isTorConnected) {
-            canvas.drawCircle(2f * density, 2f * density, 7f * density, accentDotPaint)
+            canvas.drawCircle(tipOffsetPx + 2f * density, tipOffsetPx + 2f * density, 6f * density, accentDotPaint)
         }
 
-        // Fast GPU-accelerated drop shadow (no software blur)
         canvas.save()
-        canvas.translate(2f * density, 2.5f * density)
+        canvas.translate(1.8f * density, 2.2f * density)
         canvas.drawPath(arrowPath, shadowPaint)
         canvas.restore()
 
         canvas.drawPath(arrowPath, pointerFillPaint)
         canvas.drawPath(arrowPath, pointerStrokePaint)
-        canvas.restore()
     }
 
     override fun onDetachedFromWindow() {
         cancelAutoHide()
-        rippleAnimator?.cancel()
         super.onDetachedFromWindow()
     }
 

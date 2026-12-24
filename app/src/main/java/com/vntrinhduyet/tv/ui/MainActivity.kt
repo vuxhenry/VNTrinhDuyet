@@ -2,6 +2,7 @@ package com.vntrinhduyet.tv.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
@@ -16,6 +17,7 @@ import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -34,6 +36,7 @@ import com.vntrinhduyet.tv.ota.OtaUpdateManager
 import com.vntrinhduyet.tv.tor.TorPrefs
 import com.vntrinhduyet.tv.tor.TorState
 import com.vntrinhduyet.tv.tor.TorVpnManager
+import com.vntrinhduyet.tv.util.AdBlocker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -57,6 +60,11 @@ class MainActivity : AppCompatActivity() {
     private var customFullscreenView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var lastBackPressMs = 0L
+
+    @Volatile
+    private var detectedStreamUrl: String? = null
+    @Volatile
+    private var detectedStreamReferer: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -123,6 +131,32 @@ class MainActivity : AppCompatActivity() {
         }
 
         wv.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val uri = request?.url ?: return null
+                // 1. Fast O(1) Ad & Tracker Blocker to save RAM/CPU on low-spec Google TV
+                if (prefs.adBlockEnabled && AdBlocker.isAdUrl(uri)) {
+                    return AdBlocker.emptyResponse()
+                }
+                // 2. Sniff HLS (.m3u8) and direct MP4 video streams for 1-click native ExoPlayer launch
+                val urlStr = uri.toString()
+                val lower = urlStr.lowercase()
+                val isVideoStream = (lower.contains(".m3u8") || lower.contains(".mp4")) &&
+                    !lower.contains("googlevideo.com/videoplayback") &&
+                    !lower.contains("preview") &&
+                    !lower.contains("thumb")
+                if (isVideoStream && urlStr != detectedStreamUrl) {
+                    detectedStreamUrl = urlStr
+                    detectedStreamReferer = request.requestHeaders?.get("Referer")
+                    binding.chipExoPlayer.post {
+                        binding.chipExoPlayer.visibility = View.VISIBLE
+                    }
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -137,6 +171,9 @@ class MainActivity : AppCompatActivity() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 isPageLoading = true
+                detectedStreamUrl = null
+                detectedStreamReferer = null
+                binding.chipExoPlayer.visibility = View.GONE
                 binding.btnReload.setImageResource(R.drawable.ic_stop)
                 binding.progressBar.visibility = View.VISIBLE
                 if (!url.isNullOrBlank() && !binding.etUrl.hasFocus()) {
@@ -144,6 +181,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 updateSecurityIcon(url)
                 updateNavButtons()
+                if (prefs.forceH264) {
+                    injectH264HardwareCodecPreference(view)
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -156,6 +196,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 updateSecurityIcon(url)
                 updateNavButtons()
+                if (prefs.forceH264) {
+                    injectH264HardwareCodecPreference(view)
+                }
                 if (prefs.videoBoostMode) {
                     injectVideoPerformanceBoost(view)
                 }
@@ -248,6 +291,39 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * Forces YouTube and HTML5 video players to prefer hardware-decoded H.264 (avc1)
+     * instead of CPU-heavy AV1/VP9 software decoding on low-spec Google TV SoCs.
+     */
+    private fun injectH264HardwareCodecPreference(webView: WebView?) {
+        val js = """
+            (function() {
+                if (window.__vnTvH264Patched) return;
+                window.__vnTvH264Patched = true;
+                function isHeavyCodec(type) {
+                    if (!type) return false;
+                    var t = String(type).toLowerCase();
+                    return t.indexOf('av01') !== -1 || t.indexOf('vp9') !== -1 || t.indexOf('vp09') !== -1;
+                }
+                if (window.MediaSource && MediaSource.isTypeSupported) {
+                    var origIsTypeSupported = MediaSource.isTypeSupported.bind(MediaSource);
+                    MediaSource.isTypeSupported = function(type) {
+                        if (isHeavyCodec(type)) return false;
+                        return origIsTypeSupported(type);
+                    };
+                }
+                if (window.HTMLMediaElement && HTMLMediaElement.prototype.canPlayType) {
+                    var origCanPlayType = HTMLMediaElement.prototype.canPlayType;
+                    HTMLMediaElement.prototype.canPlayType = function(type) {
+                        if (isHeavyCodec(type)) return '';
+                        return origCanPlayType.call(this, type);
+                    };
+                }
+            })();
+        """.trimIndent()
+        webView?.evaluateJavascript(js, null)
+    }
+
+    /**
      * Reduces GPU/CPU load on low-spec Google TV during video/movie playback:
      * - Disables YouTube's GPU-heavy Ambient Mode (#cinematics canvas)
      * - Strips expensive CSS backdrop-filter/blur overlays that cause frame drops
@@ -296,6 +372,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupVirtualCursor() {
+        binding.webContainer.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+            binding.virtualCursorView.updateBounds(right - left, bottom - top)
+        }
         cursorController = CursorController(
             cursorView = binding.virtualCursorView,
             webView = binding.webView,
@@ -438,6 +517,36 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+
+        binding.chipExoPlayer.setOnClickListener {
+            launchNativeExoPlayer()
+        }
+        binding.chipExoPlayer.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
+                enterCursorMode()
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    private fun launchNativeExoPlayer() {
+        val streamUrl = detectedStreamUrl
+        if (streamUrl.isNullOrBlank()) {
+            Toast.makeText(this, "Chưa phát hiện luồng video (.m3u8/.mp4) trên trang này.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val currentPageUrl = binding.webView.url.orEmpty()
+        val cookie = runCatching { CookieManager.getInstance().getCookie(currentPageUrl) }.getOrNull().orEmpty()
+        val intent = Intent(this, VideoPlayerActivity::class.java).apply {
+            putExtra(VideoPlayerActivity.EXTRA_STREAM_URL, streamUrl)
+            putExtra(VideoPlayerActivity.EXTRA_REFERER, detectedStreamReferer ?: currentPageUrl)
+            putExtra(VideoPlayerActivity.EXTRA_USER_AGENT, binding.webView.settings.userAgentString)
+            putExtra(VideoPlayerActivity.EXTRA_COOKIE, cookie)
+            putExtra(VideoPlayerActivity.EXTRA_TITLE, binding.tvPageTitle.text?.toString().orEmpty())
+        }
+        startActivity(intent)
     }
 
     private fun observeTorState() {
@@ -556,6 +665,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun openTorSettingsDialog() {
         cursorController.stopMovement()
+        // Pause background WebView rendering & JS timers so Settings UI is 100% snappy on weak TVs
+        binding.webView.onPause()
+        binding.webView.pauseTimers()
+
         val dialog = TorSettingsDialog(
             context = this,
             prefs = prefs,
@@ -578,6 +691,10 @@ class MainActivity : AppCompatActivity() {
                 OtaUpdateManager.checkForUpdate(this, uiScope, silentIfUpToDate = false)
             }
         )
+        dialog.setOnDismissListener {
+            binding.webView.resumeTimers()
+            binding.webView.onResume()
+        }
         dialog.show()
     }
 

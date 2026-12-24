@@ -59,6 +59,16 @@ class TorPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_VIDEO_BOOST, true)
         set(value) = prefs.edit().putBoolean(KEY_VIDEO_BOOST, value).apply()
 
+    /** Prefer hardware-decoded H.264 by disabling software-decoded AV1/VP9 in WebView */
+    var forceH264: Boolean
+        get() = prefs.getBoolean(KEY_FORCE_H264, true)
+        set(value) = prefs.edit().putBoolean(KEY_FORCE_H264, value).apply()
+
+    /** Block common ad & tracker domains to save RAM/CPU on low-spec Google TV */
+    var adBlockEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AD_BLOCK, true)
+        set(value) = prefs.edit().putBoolean(KEY_AD_BLOCK, value).apply()
+
     companion object {
         const val DEFAULT_HOME_URL = "https://duckduckgo.com"
         const val TOR_CHECK_URL = "https://check.torproject.org"
@@ -73,5 +83,7 @@ class TorPrefs(context: Context) {
         private const val KEY_CURSOR_SPEED = "cursor_speed"
         private const val KEY_DESKTOP_MODE = "desktop_mode_v2"
         private const val KEY_VIDEO_BOOST = "video_boost_mode"
+        private const val KEY_FORCE_H264 = "force_h264_mode"
+        private const val KEY_AD_BLOCK = "ad_block_enabled"
     }
 }

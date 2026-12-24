@@ -295,6 +295,22 @@
             android:text="VnExpress"
             android:textColor="@color/tv_text_primary"
             android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/chipExoPlayer"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:background="@drawable/bg_tv_button"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:text="▶ Phát mượt (ExoPlayer)"
+            android:textColor="#4ADE80"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
     </LinearLayout>
 
     <!-- Slim Page Load Progress Bar -->
@@ -354,11 +370,12 @@
                 android:textSize="13sp" />
         </LinearLayout>
 
-        <!-- Virtual Cursor Overlay -->
+        <!-- Tiny 36dp GPU-cached Virtual Cursor (moved purely via translationX/Y, zero redraws!) -->
         <com.vntrinhduyet.tv.cursor.VirtualCursorView
             android:id="@+id/virtualCursorView"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent" />
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_gravity="top|start" />
     </FrameLayout>
 
     <!-- Bottom D-pad Hint Bar -->

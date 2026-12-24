@@ -135,6 +135,31 @@ class TorSettingsDialog(
         binding.btnSpeedNormal.setOnClickListener { setCursorSpeed(2) }
         binding.btnSpeedFast.setOnClickListener { setCursorSpeed(3) }
 
+        // Force H.264 hardware decoding
+        binding.cardForceH264.setOnClickListener {
+            val next = !prefs.forceH264
+            prefs.forceH264 = next
+            binding.switchForceH264.isChecked = next
+            Toast.makeText(
+                context,
+                if (next) "Đã bật ưu tiên giải mã H.264 phần cứng (tải lại trang để áp dụng)."
+                else "Đã tắt ép H.264 (dùng codec mặc định).",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        // Lightweight AdBlock
+        binding.cardAdBlock.setOnClickListener {
+            val next = !prefs.adBlockEnabled
+            prefs.adBlockEnabled = next
+            binding.switchAdBlock.isChecked = next
+            Toast.makeText(
+                context,
+                if (next) "Đã bật chặn quảng cáo & tracker nhẹ." else "Đã tắt chặn quảng cáo.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
         // Desktop Mode
         binding.cardDesktopMode.setOnClickListener {
             val next = !prefs.desktopMode
@@ -178,6 +203,8 @@ class TorSettingsDialog(
         binding.switchTorVpn.isChecked = prefs.torEnabled || torManager.state.value !is TorState.Off
         binding.switchFirewallMode.isChecked = prefs.firewallMode
         binding.switchAutoStartTor.isChecked = prefs.autoStartTor
+        binding.switchForceH264.isChecked = prefs.forceH264
+        binding.switchAdBlock.isChecked = prefs.adBlockEnabled
         binding.switchDesktopMode.isChecked = prefs.desktopMode
         binding.etExternalHost.setText(prefs.externalHost)
         binding.etExternalPort.setText(prefs.externalSocksPort.toString())
