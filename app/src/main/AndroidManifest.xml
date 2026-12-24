@@ -58,5 +58,11 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- Run native libtor.so in an isolated process so Tor memory/native events never crash the browser UI -->
+        <service
+            android:name="org.torproject.jni.TorService"
+            android:exported="false"
+            android:process=":tor" />
+
     </application>
 </manifest>

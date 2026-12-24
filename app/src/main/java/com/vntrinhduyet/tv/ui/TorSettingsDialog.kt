@@ -45,42 +45,18 @@ class TorSettingsDialog(
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         binding = DialogTorSettingsBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            val dm = context.resources.displayMetrics
+            val targetWidth = minOf((680 * dm.density).toInt(), (dm.widthPixels * 0.90f).toInt())
+            setLayout(targetWidth, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
 
-        setupFocusAnimations()
         setupControls()
         syncPreferencesToUi()
         observeTorState()
 
         binding.cardTorToggle.requestFocus()
-    }
-
-    private fun setupFocusAnimations() {
-        val focusableViews = listOf(
-            binding.btnCloseSettings,
-            binding.cardTorToggle,
-            binding.btnModeEmbedded,
-            binding.btnModeExternal,
-            binding.btnSaveExternalProxy,
-            binding.cardFirewallMode,
-            binding.btnResetTorCache,
-            binding.btnNewIdentity,
-            binding.btnTestTor,
-            binding.cardAutoStartTor,
-            binding.btnSpeedSlow,
-            binding.btnSpeedNormal,
-            binding.btnSpeedFast,
-            binding.cardDesktopMode,
-            binding.btnClearData,
-            binding.btnCheckOtaUpdate
-        )
-        focusableViews.forEach { view ->
-            view.setOnFocusChangeListener { v, hasFocus ->
-                val scale = if (hasFocus) 1.03f else 1.0f
-                v.animate().scaleX(scale).scaleY(scale).setDuration(110L).start()
-                v.elevation = if (hasFocus) 8f else 0f
-            }
-        }
     }
 
     private fun setupControls() {

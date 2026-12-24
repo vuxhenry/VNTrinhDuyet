@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="700dp"
+    android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:background="@drawable/bg_tv_dialog"
     android:orientation="vertical"
-    android:padding="22dp">
+    android:padding="20dp">
 
     <!-- Header -->
     <LinearLayout
@@ -61,7 +61,7 @@
 
     <ScrollView
         android:layout_width="match_parent"
-        android:layout_height="430dp"
+        android:layout_height="420dp"
         android:clipChildren="false"
         android:clipToPadding="false"
         android:fadeScrollbars="false">
@@ -72,7 +72,10 @@
             android:clipChildren="false"
             android:clipToPadding="false"
             android:orientation="vertical"
-            android:padding="4dp">
+            android:paddingStart="10dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="8dp">
 
             <!-- Master Tor VPN Toggle Card -->
             <LinearLayout
