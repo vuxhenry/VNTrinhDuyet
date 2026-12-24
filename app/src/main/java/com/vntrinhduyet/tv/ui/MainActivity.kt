@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.util.Patterns
 import android.view.KeyEvent
@@ -94,7 +95,12 @@ class MainActivity : AppCompatActivity() {
     private fun setupWebView() {
         val wv = binding.webView
         wv.setBackgroundColor(Color.parseColor("#0B0F19"))
-        wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        // IMPORTANT: Use LAYER_TYPE_NONE (with hardwareAccelerated=true in Manifest) so Chromium
+        // composites video directly to the hardware overlay without an extra fullscreen FBO copy!
+        wv.setLayerType(View.LAYER_TYPE_NONE, null)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+        }
 
         wv.settings.apply {
             javaScriptEnabled = true
@@ -150,6 +156,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 updateSecurityIcon(url)
                 updateNavButtons()
+                if (prefs.videoBoostMode) {
+                    injectVideoPerformanceBoost(view)
+                }
             }
         }
 
@@ -170,15 +179,36 @@ class MainActivity : AppCompatActivity() {
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                 if (view == null) return
                 customFullscreenView?.let { (window.decorView as ViewGroup).removeView(it) }
-                customFullscreenView = view
                 customViewCallback = callback
-                // Hide browser chrome & cursor overlay for maximum video FPS on low-spec Google TV
+
+                // Wrap in opaque black container to prevent background overdraw on low-spec GPUs
+                val fsContainer = FrameLayout(this@MainActivity).apply {
+                    setBackgroundColor(Color.BLACK)
+                    addView(
+                        view,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                }
+                customFullscreenView = fsContainer
+
+                // Hide browser chrome & cursor overlay completely for maximum video FPS
                 cursorController.stopMovement()
                 binding.virtualCursorView.visibility = View.GONE
                 binding.toolbarLayout.visibility = View.GONE
                 binding.quickBookmarksBar.visibility = View.GONE
+                binding.progressBar.visibility = View.GONE
+                binding.tvHintBar.visibility = View.GONE
+                binding.tvPageTitle.visibility = View.GONE
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    runCatching { window.setSustainedPerformanceMode(true) }
+                }
+
                 (window.decorView as ViewGroup).addView(
-                    view,
+                    fsContainer,
                     FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
@@ -193,8 +223,15 @@ class MainActivity : AppCompatActivity() {
                 customFullscreenView = null
                 customViewCallback?.onCustomViewHidden()
                 customViewCallback = null
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    runCatching { window.setSustainedPerformanceMode(false) }
+                }
+
                 binding.toolbarLayout.visibility = View.VISIBLE
                 binding.quickBookmarksBar.visibility = View.VISIBLE
+                binding.tvHintBar.visibility = View.VISIBLE
+                binding.tvPageTitle.visibility = View.VISIBLE
                 if (cursorController.isActive) {
                     binding.virtualCursorView.revealCursor()
                 }
@@ -208,6 +245,54 @@ class MainActivity : AppCompatActivity() {
         } else {
             WebSettings.getDefaultUserAgent(this)
         }
+    }
+
+    /**
+     * Reduces GPU/CPU load on low-spec Google TV during video/movie playback:
+     * - Disables YouTube's GPU-heavy Ambient Mode (#cinematics canvas)
+     * - Strips expensive CSS backdrop-filter/blur overlays that cause frame drops
+     * - Pauses secondary preview videos when a primary video starts playing
+     */
+    private fun injectVideoPerformanceBoost(webView: WebView?) {
+        val js = """
+            (function() {
+                if (window.__vnTvVideoBoostApplied) return;
+                window.__vnTvVideoBoostApplied = true;
+                var style = document.createElement('style');
+                style.textContent =
+                    '#cinematics, #cinematics-container, .ytp-ambient-mode-canvas, ytd-watch-flexy #cinematics { display: none !important; } ' +
+                    '* { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }';
+                (document.head || document.documentElement).appendChild(style);
+                document.addEventListener('play', function(e) {
+                    var active = e.target;
+                    if (!active || active.tagName !== 'VIDEO') return;
+                    try { active.disablePictureInPicture = true; } catch (_) {}
+                    var vids = document.querySelectorAll('video');
+                    for (var i = 0; i < vids.length; i++) {
+                        if (vids[i] !== active && !vids[i].paused) {
+                            try { vids[i].pause(); } catch (_) {}
+                        }
+                    }
+                }, true);
+            })();
+        """.trimIndent()
+        webView?.evaluateJavascript(js, null)
+    }
+
+    private fun controlActiveVideo(actionJs: String) {
+        val js = """
+            (function() {
+                var vids = document.querySelectorAll('video');
+                var v = null;
+                for (var i = 0; i < vids.length; i++) {
+                    if (!vids[i].paused || vids[i].readyState >= 2) { v = vids[i]; break; }
+                }
+                if (!v && vids.length > 0) v = vids[0];
+                if (!v) return;
+                $actionJs
+            })();
+        """.trimIndent()
+        binding.webView.evaluateJavascript(js, null)
     }
 
     private fun setupVirtualCursor() {
@@ -503,6 +588,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Native TV remote media controls while watching fullscreen video
+        if (customFullscreenView != null && event.action == KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    controlActiveVideo("if (v.paused) v.play(); else v.pause();")
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    controlActiveVideo("v.currentTime = Math.min(v.duration || (v.currentTime + 10), v.currentTime + 10);")
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    controlActiveVideo("v.currentTime = Math.max(0, v.currentTime - 10);")
+                    return true
+                }
+            }
+        }
+
         // MENU button on TV remote toggles between Virtual Cursor Mode and Toolbar
         if (event.keyCode == KeyEvent.KEYCODE_MENU && event.action == KeyEvent.ACTION_DOWN) {
             if (isTypingInWebInput) {

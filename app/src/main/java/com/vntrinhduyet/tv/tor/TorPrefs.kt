@@ -51,8 +51,13 @@ class TorPrefs(context: Context) {
         set(value) = prefs.edit().putInt(KEY_CURSOR_SPEED, value.coerceIn(1, 3)).apply()
 
     var desktopMode: Boolean
-        get() = prefs.getBoolean(KEY_DESKTOP_MODE, true)
+        get() = prefs.getBoolean(KEY_DESKTOP_MODE, false)
         set(value) = prefs.edit().putBoolean(KEY_DESKTOP_MODE, value).apply()
+
+    /** Lightweight GPU/DOM boost for smooth movie & YouTube playback on low-spec Google TV */
+    var videoBoostMode: Boolean
+        get() = prefs.getBoolean(KEY_VIDEO_BOOST, true)
+        set(value) = prefs.edit().putBoolean(KEY_VIDEO_BOOST, value).apply()
 
     companion object {
         const val DEFAULT_HOME_URL = "https://duckduckgo.com"
@@ -66,6 +71,7 @@ class TorPrefs(context: Context) {
         private const val KEY_EXTERNAL_SOCKS_PORT = "external_socks_port"
         private const val KEY_HOME_URL = "home_url"
         private const val KEY_CURSOR_SPEED = "cursor_speed"
-        private const val KEY_DESKTOP_MODE = "desktop_mode"
+        private const val KEY_DESKTOP_MODE = "desktop_mode_v2"
+        private const val KEY_VIDEO_BOOST = "video_boost_mode"
     }
 }

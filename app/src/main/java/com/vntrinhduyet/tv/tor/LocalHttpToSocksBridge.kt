@@ -67,6 +67,8 @@ class LocalHttpToSocksBridge {
                 try {
                     val client = server.accept()
                     client.tcpNoDelay = true
+                    client.receiveBufferSize = 128 * 1024
+                    client.sendBufferSize = 128 * 1024
                     client.soTimeout = 60_000
                     workerExecutor?.execute { handleClient(client) }
                 } catch (e: IOException) {
@@ -198,6 +200,8 @@ class LocalHttpToSocksBridge {
     private fun connectViaSocks5(destHost: String, destPort: Int): Socket {
         val socket = Socket()
         socket.tcpNoDelay = true
+        socket.receiveBufferSize = 128 * 1024
+        socket.sendBufferSize = 128 * 1024
         socket.connect(InetSocketAddress(socksHost, socksPort), 15_000)
         socket.soTimeout = 60_000
 
