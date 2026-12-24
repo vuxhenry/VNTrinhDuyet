@@ -231,37 +231,40 @@ class TorVpnManager(
     }
 
     private fun startEmbeddedTor(usePort443Only: Boolean) {
-        _state.value = TorState.Starting("Đang kiểm tra đồng hồ hệ thống & khởi chạy Tor…")
+        val useSnowflake = prefs.snowflakeBridge
+        _state.value = TorState.Starting(
+            when {
+                useSnowflake -> "Đang khởi chạy cầu nối Snowflake & Tor…"
+                usePort443Only -> "Đang khởi chạy Tor (cổng 80/443, IPv4)…"
+                else -> "Đang khởi chạy nhân Tor tích hợp…"
+            }
+        )
 
-        pollJob = scope.launch {
+        // Check device clock skew asynchronously so it NEVER delays TorService startup
+        scope.launch {
             val skewMinutes = checkClockSkewMinutes()
-            if (skewMinutes != null && abs(skewMinutes) > 15L) {
+            if (skewMinutes != null && abs(skewMinutes) > 15L &&
+                prefs.torEnabled && _state.value !is TorState.Connected
+            ) {
                 val skewDesc = formatSkewDuration(abs(skewMinutes))
+                pollJob?.cancel()
+                stopEmbeddedServiceOnly()
                 _state.value = TorState.Error(
                     "Đồng hồ TV đang bị lệch $skewDesc so với giờ thực tế! " +
                         "Mạng Tor bắt buộc ngày giờ chính xác mới xác thực được chứng chỉ. " +
                         "Hãy vào Cài đặt TV → Hệ thống → Ngày & Giờ → bật 'Ngày giờ tự động' rồi bật lại Tor."
                 )
-                return@launch
             }
+        }
 
-            val useSnowflake = prefs.snowflakeBridge
+        pollJob = scope.launch {
             var snowflakePort = 0L
             if (useSnowflake) {
-                _state.value = TorState.Starting("Đang khởi chạy cầu nối Snowflake vượt chặn…")
                 snowflakePort = runCatching { startSnowflakeTransport() }.getOrElse { err ->
                     _state.value = TorState.Error("Không thể khởi chạy cầu nối Snowflake: ${err.message}")
                     return@launch
                 }
             }
-
-            _state.value = TorState.Starting(
-                when {
-                    useSnowflake -> "Đang kết nối Tor qua cầu nối Snowflake…"
-                    usePort443Only -> "Đang khởi chạy Tor (cổng 80/443, IPv4)…"
-                    else -> "Đang khởi chạy nhân Tor tích hợp…"
-                }
-            )
 
             writeOptimizedTorrc(usePort443Only, snowflakePort)
             registerStatusReceiver()

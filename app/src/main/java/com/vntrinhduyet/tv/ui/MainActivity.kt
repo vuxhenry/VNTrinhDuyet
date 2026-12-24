@@ -680,9 +680,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun openTorSettingsDialog() {
         cursorController.stopMovement()
-        // Pause background WebView rendering & JS timers so Settings UI is 100% snappy on weak TVs
-        binding.webView.onPause()
-        binding.webView.pauseTimers()
 
         val dialog = TorSettingsDialog(
             context = this,
@@ -706,10 +703,6 @@ class MainActivity : AppCompatActivity() {
                 OtaUpdateManager.checkForUpdate(this, uiScope, silentIfUpToDate = false)
             }
         )
-        dialog.setOnDismissListener {
-            binding.webView.resumeTimers()
-            binding.webView.onResume()
-        }
         dialog.show()
     }
 

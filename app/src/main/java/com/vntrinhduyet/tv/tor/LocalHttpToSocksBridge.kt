@@ -13,7 +13,7 @@ import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -62,18 +62,17 @@ class LocalHttpToSocksBridge {
             Thread(r, "TorHttpBridge-Accept").apply { isDaemon = true }
         }
         val threadId = AtomicInteger(1)
-        // Bounded ThreadPoolExecutor prevents unbounded thread creation on low-RAM Google TV
+        // SynchronousQueue ensures bidirectional relay child tasks ALWAYS spawn immediately
+        // (avoids ThreadPoolExecutor + bounded-queue starvation deadlock when >=8 sockets open!)
         workerExecutor = ThreadPoolExecutor(
-            8,
-            32,
+            0,
+            128,
             30L,
             TimeUnit.SECONDS,
-            LinkedBlockingQueue(128),
+            SynchronousQueue(),
             { r -> Thread(r, "TorHttpBridge-W${threadId.getAndIncrement()}").apply { isDaemon = true } },
-            ThreadPoolExecutor.DiscardOldestPolicy()
-        ).apply {
-            allowCoreThreadTimeOut(true)
-        }
+            ThreadPoolExecutor.AbortPolicy()
+        )
 
         acceptExecutor?.execute {
             while (running.get() && !server.isClosed) {

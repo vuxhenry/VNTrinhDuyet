@@ -76,7 +76,7 @@ class TorPrefs(context: Context) {
 
     /** Auto-hide toolbar & bookmarks bar in cursor mode for maximum TV screen space */
     var autoHideToolbar: Boolean
-        get() = prefs.getBoolean(KEY_AUTO_HIDE_TOOLBAR, true)
+        get() = prefs.getBoolean(KEY_AUTO_HIDE_TOOLBAR, false)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_HIDE_TOOLBAR, value).apply()
 
     /** Route ExoPlayer streams through Tor when Tor is active (false = direct for max movie speed) */
