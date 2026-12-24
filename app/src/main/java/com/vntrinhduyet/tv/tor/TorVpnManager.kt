@@ -70,6 +70,14 @@ class TorVpnManager(
                                 _state.value = TorState.Bootstrapping(25, "Đang kết nối tới mạng Tor…")
                             }
                         }
+                        TorService.STATUS_STOPPING -> {
+                            if (prefs.torEnabled && _state.value !is TorState.Connected) {
+                                monitorJob?.cancel()
+                                _state.value = TorState.Error(
+                                    "Dịch vụ Tor đã dừng đột ngột. Hãy thử nhấn 'Xóa cache Tor & Kết nối lại'."
+                                )
+                            }
+                        }
                         TorService.STATUS_OFF -> {
                             if (!prefs.torEnabled) {
                                 _state.value = TorState.Off
@@ -208,10 +216,11 @@ class TorVpnManager(
     }
 
     /**
-     * Low-RAM, TV-optimized torrc:
+     * Minimal, 100% Tor 0.4.9-valid, low-RAM torrc:
      * - Caps queue memory (MaxMemInQueues 64 MB) for low-RAM Google TV devices
-     * - Forces IPv4 + microdescriptors to keep RAM & bandwidth low
-     * - Optionally uses standard 80/443 ports to bypass ISP/router blocks
+     * - Forces IPv4 to avoid broken IPv6 on TV Wi-Fi routers
+     * - Uses ONLY `FascistFirewall 1` when firewallMode is enabled (never combined with
+     *   ReachableAddresses/ReachableORAddresses, which causes Tor 0.4.9 config validation to fail!)
      */
     private fun writeOptimizedTorrc(usePort443Only: Boolean) {
         runCatching {
@@ -219,23 +228,12 @@ class TorVpnManager(
             torrc.parentFile?.mkdirs()
 
             val sb = StringBuilder()
-            sb.appendLine("ClientOnly 1")
             sb.appendLine("ClientUseIPv4 1")
             sb.appendLine("ClientUseIPv6 0")
-            sb.appendLine("UseMicrodescriptors 1")
             sb.appendLine("MaxMemInQueues 64 MB")
             sb.appendLine("AvoidDiskWrites 1")
-            sb.appendLine("ConnectionPadding 0")
-            sb.appendLine("ReducedConnectionPadding 1")
-            sb.appendLine("CircuitBuildTimeout 30")
-            sb.appendLine("LearnCircuitBuildTimeout 0")
-            sb.appendLine("NumEntryGuards 2")
-            sb.appendLine("KeepalivePeriod 60")
             if (usePort443Only) {
                 sb.appendLine("FascistFirewall 1")
-                sb.appendLine("ReachableAddresses *:80,*:443")
-                sb.appendLine("ReachableORAddresses *:443")
-                sb.appendLine("ReachableDirAddresses *:80,*:443")
             }
             torrc.writeText(sb.toString())
         }

@@ -20,9 +20,9 @@ class TorPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_START_TOR, false)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_START_TOR, value).apply()
 
-    /** Restrict Tor to standard HTTP/HTTPS ports 80 & 443 to bypass router/ISP blocks */
+    /** Restrict Tor to standard HTTP/HTTPS ports 80 & 443 (FascistFirewall 1) if ISP blocks default Tor ports */
     var firewallMode: Boolean
-        get() = prefs.getBoolean(KEY_FIREWALL_MODE, true)
+        get() = prefs.getBoolean(KEY_FIREWALL_MODE, false)
         set(value) = prefs.edit().putBoolean(KEY_FIREWALL_MODE, value).apply()
 
     var torMode: TorMode
