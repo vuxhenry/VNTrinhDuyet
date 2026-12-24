@@ -24,8 +24,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.torproject.jni.TorService
 import java.io.File
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.URL
+import kotlin.math.abs
 
 sealed class TorState {
     data object Off : TorState()
@@ -197,25 +200,70 @@ class TorVpnManager(
     }
 
     private fun startEmbeddedTor(usePort443Only: Boolean) {
-        _state.value = TorState.Starting(
-            if (usePort443Only) {
-                "Đang khởi chạy Tor (cổng 80/443, IPv4)…"
-            } else {
-                "Đang khởi chạy nhân Tor tích hợp…"
+        _state.value = TorState.Starting("Đang kiểm tra đồng hồ hệ thống & khởi chạy Tor…")
+
+        pollJob = scope.launch {
+            val skewMinutes = checkClockSkewMinutes()
+            if (skewMinutes != null && abs(skewMinutes) > 15L) {
+                val skewDesc = formatSkewDuration(abs(skewMinutes))
+                _state.value = TorState.Error(
+                    "Đồng hồ TV đang bị lệch $skewDesc so với giờ thực tế! " +
+                        "Mạng Tor bắt buộc ngày giờ chính xác mới xác thực được chứng chỉ. " +
+                        "Hãy vào Cài đặt TV → Hệ thống → Ngày & Giờ → bật 'Ngày giờ tự động' rồi bật lại Tor."
+                )
+                return@launch
             }
-        )
 
-        writeOptimizedTorrc(usePort443Only)
-        registerStatusReceiver()
+            _state.value = TorState.Starting(
+                if (usePort443Only) {
+                    "Đang khởi chạy Tor (cổng 80/443, IPv4)…"
+                } else {
+                    "Đang khởi chạy nhân Tor tích hợp…"
+                }
+            )
 
-        val intent = Intent(appContext, TorService::class.java).apply {
-            action = TorService.ACTION_START
+            writeOptimizedTorrc(usePort443Only)
+            registerStatusReceiver()
+
+            val intent = Intent(appContext, TorService::class.java).apply {
+                action = TorService.ACTION_START
+            }
+            runCatching {
+                appContext.startService(intent)
+                appContext.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+            }.onFailure { e ->
+                _state.value = TorState.Error("Không thể khởi động Tor: ${e.message}")
+            }
         }
-        runCatching {
-            appContext.startService(intent)
-            appContext.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
-        }.onFailure { e ->
-            _state.value = TorState.Error("Không thể khởi động Tor: ${e.message}")
+    }
+
+    /**
+     * Checks device clock against real internet time via HTTP Date header.
+     * Tor cryptographically rejects consensus documents when device clock skew exceeds ~2 hours.
+     */
+    private fun checkClockSkewMinutes(): Long? {
+        return runCatching {
+            val conn = (URL("https://clients3.google.com/generate_204").openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                connectTimeout = 4_000
+                readTimeout = 4_000
+                useCaches = false
+            }
+            try {
+                val serverDateMs = conn.date
+                if (serverDateMs <= 0L) return null
+                (System.currentTimeMillis() - serverDateMs) / 60_000L
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    private fun formatSkewDuration(minutes: Long): String {
+        return when {
+            minutes >= 1440L -> "${minutes / 1440L} ngày"
+            minutes >= 60L -> "${minutes / 60L} giờ"
+            else -> "$minutes phút"
         }
     }
 
@@ -286,12 +334,16 @@ class TorVpnManager(
                             ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
                         val summary = Regex("SUMMARY=\"([^\"]+)\"").find(bootstrapInfo)
                             ?.groupValues?.getOrNull(1) ?: "Đang thiết lập mạch Tor…"
+                        val warning = Regex("WARNING=\"([^\"]+)\"").find(bootstrapInfo)
+                            ?.groupValues?.getOrNull(1)
 
                         if (progress >= 100 && svc.socksPort > 0) {
                             onEmbeddedTorReady()
                             break
                         } else if (progress > 0) {
-                            _state.value = TorState.Bootstrapping(progress, translateBootstrapSummary(summary))
+                            val translated = translateBootstrapSummary(summary)
+                            val detail = if (!warning.isNullOrBlank()) "$translated ($warning)" else translated
+                            _state.value = TorState.Bootstrapping(progress, detail)
                         }
                     }
                 }

@@ -60,7 +60,7 @@ class TorPrefs(context: Context) {
 
         private const val KEY_TOR_ENABLED = "tor_enabled"
         private const val KEY_AUTO_START_TOR = "auto_start_tor"
-        private const val KEY_FIREWALL_MODE = "firewall_mode"
+        private const val KEY_FIREWALL_MODE = "firewall_mode_v2"
         private const val KEY_TOR_MODE = "tor_mode"
         private const val KEY_EXTERNAL_HOST = "external_host"
         private const val KEY_EXTERNAL_SOCKS_PORT = "external_socks_port"
