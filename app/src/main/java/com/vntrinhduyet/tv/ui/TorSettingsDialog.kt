@@ -170,6 +170,19 @@ class TorSettingsDialog(
             ).show()
         }
 
+        // Low-spec 720p30 TV mode
+        binding.cardLowSpec720p.setOnClickListener {
+            val next = !prefs.lowSpec720pMode
+            prefs.lowSpec720pMode = next
+            binding.switchLowSpec720p.isChecked = next
+            Toast.makeText(
+                context,
+                if (next) "Đã bật chế độ TV siêu yếu 720p30 (tải lại trang để áp dụng)."
+                else "Đã tắt giới hạn 720p30.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
         // Auto-hide Toolbar
         binding.cardAutoHideToolbar.setOnClickListener {
             val next = !prefs.autoHideToolbar
@@ -229,6 +242,7 @@ class TorSettingsDialog(
         binding.switchFirewallMode.isChecked = prefs.firewallMode
         binding.switchAutoStartTor.isChecked = prefs.autoStartTor
         binding.switchForceH264.isChecked = prefs.forceH264
+        binding.switchLowSpec720p.isChecked = prefs.lowSpec720pMode
         binding.switchAdBlock.isChecked = prefs.adBlockEnabled
         binding.switchAutoHideToolbar.isChecked = prefs.autoHideToolbar
         binding.switchExoViaTor.isChecked = prefs.exoPlayerViaTor
@@ -293,9 +307,13 @@ class TorSettingsDialog(
                 binding.tvDialogTorBadge.text = "TOR: ĐÃ BẬT"
                 binding.tvDialogTorBadge.setTextColor(Color.parseColor("#22C55E"))
                 binding.progressTorBootstrap.visibility = View.GONE
-                val modeName = if (state.mode == TorMode.EMBEDDED) "Tor tích hợp" else "Proxy ngoài"
+                val modeName = if (state.mode == TorMode.EMBEDDED) {
+                    if (state.isNativeHttpTunnel) "Tor tích hợp (Native C Tunnel)" else "Tor tích hợp"
+                } else {
+                    "Proxy ngoài"
+                }
                 binding.tvTorStateDetail.text =
-                    "Đã kết nối ($modeName) • SOCKS5: ${state.socksPort} • Cầu nối WebView: ${state.httpBridgePort}"
+                    "Đã kết nối ($modeName) • HTTP Tunnel: ${state.httpBridgePort}"
             }
             is TorState.Error -> {
                 binding.switchTorVpn.isChecked = false

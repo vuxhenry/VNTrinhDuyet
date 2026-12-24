@@ -36,7 +36,12 @@ sealed class TorState {
     data object Off : TorState()
     data class Starting(val message: String = "Đang khởi động dịch vụ Tor…") : TorState()
     data class Bootstrapping(val progress: Int, val summary: String) : TorState()
-    data class Connected(val socksPort: Int, val httpBridgePort: Int, val mode: TorMode) : TorState()
+    data class Connected(
+        val socksPort: Int,
+        val httpBridgePort: Int,
+        val mode: TorMode,
+        val isNativeHttpTunnel: Boolean = false
+    ) : TorState()
     data class Error(val message: String) : TorState()
 }
 
@@ -443,16 +448,28 @@ class TorVpnManager(
         scope.launch {
             val svc = torService
             val socksPort = svc?.socksPort?.takeIf { it > 0 } ?: 9050
+            val nativeHttpPort = svc?.httpTunnelPort?.takeIf { it > 0 }
             try {
-                val httpPort = bridge.start("127.0.0.1", socksPort)
-                applyWebViewProxy("127.0.0.1", httpPort)
+                // Prefer Tor's native C HTTPTunnelPort directly (zero Java relay threads, zero GC churn!)
+                val targetHttpPort: Int
+                val usingNativeTunnel: Boolean
+                if (nativeHttpPort != null) {
+                    bridge.stop()
+                    targetHttpPort = nativeHttpPort
+                    usingNativeTunnel = true
+                } else {
+                    targetHttpPort = bridge.start("127.0.0.1", socksPort)
+                    usingNativeTunnel = false
+                }
+                applyWebViewProxy("127.0.0.1", targetHttpPort)
                 _state.value = TorState.Connected(
                     socksPort = socksPort,
-                    httpBridgePort = httpPort,
-                    mode = TorMode.EMBEDDED
+                    httpBridgePort = targetHttpPort,
+                    mode = TorMode.EMBEDDED,
+                    isNativeHttpTunnel = usingNativeTunnel
                 )
             } catch (e: Exception) {
-                _state.value = TorState.Error("Lỗi cầu nối proxy: ${e.message}")
+                _state.value = TorState.Error("Lỗi thiết lập proxy Tor: ${e.message}")
             }
         }
     }

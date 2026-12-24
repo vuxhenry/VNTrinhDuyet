@@ -64,6 +64,11 @@ class TorPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_FORCE_H264, true)
         set(value) = prefs.edit().putBoolean(KEY_FORCE_H264, value).apply()
 
+    /** Cap devicePixelRatio=1 and reject 50/60fps streams for butter-smooth 720p30 on weak TVs */
+    var lowSpec720pMode: Boolean
+        get() = prefs.getBoolean(KEY_LOW_SPEC_720P, true)
+        set(value) = prefs.edit().putBoolean(KEY_LOW_SPEC_720P, value).apply()
+
     /** Block common ad & tracker domains to save RAM/CPU on low-spec Google TV */
     var adBlockEnabled: Boolean
         get() = prefs.getBoolean(KEY_AD_BLOCK, true)
@@ -99,6 +104,7 @@ class TorPrefs(context: Context) {
         private const val KEY_DESKTOP_MODE = "desktop_mode_v2"
         private const val KEY_VIDEO_BOOST = "video_boost_mode"
         private const val KEY_FORCE_H264 = "force_h264_mode"
+        private const val KEY_LOW_SPEC_720P = "low_spec_720p_mode"
         private const val KEY_AD_BLOCK = "ad_block_enabled"
         private const val KEY_SNOWFLAKE_BRIDGE = "snowflake_bridge_enabled"
         private const val KEY_AUTO_HIDE_TOOLBAR = "auto_hide_toolbar"

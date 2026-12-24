@@ -584,6 +584,49 @@
                 </LinearLayout>
             </LinearLayout>
 
+            <!-- Low-Spec TV 720p30 Smoothness Mode -->
+            <LinearLayout
+                android:id="@+id/cardLowSpec720p"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="10dp"
+                android:background="@drawable/bg_tv_card"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="12dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Chế độ TV siêu yếu (Giới hạn 720p30, tắt 60fps)"
+                        android:textColor="@color/tv_text_primary"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Giảm tải GPU/MediaCodec giúp YouTube &amp; phim chạy mượt hơn"
+                        android:textColor="@color/tv_text_secondary"
+                        android:textSize="11sp" />
+                </LinearLayout>
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/switchLowSpec720p"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:clickable="false"
+                    android:focusable="false" />
+            </LinearLayout>
+
             <!-- Auto-hide Toolbar & ExoPlayer via Tor Row -->
             <LinearLayout
                 android:layout_width="match_parent"
