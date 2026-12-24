@@ -92,6 +92,16 @@ class TorSettingsDialog(
             }
         }
 
+        // Snowflake bridge mode (IPtProxy)
+        binding.cardSnowflakeBridge.setOnClickListener {
+            val next = !prefs.snowflakeBridge
+            prefs.snowflakeBridge = next
+            binding.switchSnowflakeBridge.isChecked = next
+            if (prefs.torEnabled && prefs.torMode == TorMode.EMBEDDED) {
+                torManager.resetTorCacheAndReconnect()
+            }
+        }
+
         // Firewall bypass mode (ports 80/443 + IPv4)
         binding.cardFirewallMode.setOnClickListener {
             val next = !prefs.firewallMode
@@ -160,6 +170,20 @@ class TorSettingsDialog(
             ).show()
         }
 
+        // Auto-hide Toolbar
+        binding.cardAutoHideToolbar.setOnClickListener {
+            val next = !prefs.autoHideToolbar
+            prefs.autoHideToolbar = next
+            binding.switchAutoHideToolbar.isChecked = next
+        }
+
+        // ExoPlayer via Tor
+        binding.cardExoViaTor.setOnClickListener {
+            val next = !prefs.exoPlayerViaTor
+            prefs.exoPlayerViaTor = next
+            binding.switchExoViaTor.isChecked = next
+        }
+
         // Desktop Mode
         binding.cardDesktopMode.setOnClickListener {
             val next = !prefs.desktopMode
@@ -201,10 +225,13 @@ class TorSettingsDialog(
 
     private fun syncPreferencesToUi() {
         binding.switchTorVpn.isChecked = prefs.torEnabled || torManager.state.value !is TorState.Off
+        binding.switchSnowflakeBridge.isChecked = prefs.snowflakeBridge
         binding.switchFirewallMode.isChecked = prefs.firewallMode
         binding.switchAutoStartTor.isChecked = prefs.autoStartTor
         binding.switchForceH264.isChecked = prefs.forceH264
         binding.switchAdBlock.isChecked = prefs.adBlockEnabled
+        binding.switchAutoHideToolbar.isChecked = prefs.autoHideToolbar
+        binding.switchExoViaTor.isChecked = prefs.exoPlayerViaTor
         binding.switchDesktopMode.isChecked = prefs.desktopMode
         binding.etExternalHost.setText(prefs.externalHost)
         binding.etExternalPort.setText(prefs.externalSocksPort.toString())

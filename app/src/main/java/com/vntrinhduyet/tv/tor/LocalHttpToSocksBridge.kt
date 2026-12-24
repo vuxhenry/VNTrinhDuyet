@@ -1,6 +1,5 @@
 package com.vntrinhduyet.tv.tor
 
-import android.util.Log
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -14,7 +13,11 @@ import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Local HTTP/HTTPS proxy server (127.0.0.1:<port>) that forwards all WebView traffic
@@ -58,8 +61,18 @@ class LocalHttpToSocksBridge {
         acceptExecutor = Executors.newSingleThreadExecutor { r ->
             Thread(r, "TorHttpBridge-Accept").apply { isDaemon = true }
         }
-        workerExecutor = Executors.newCachedThreadPool { r ->
-            Thread(r, "TorHttpBridge-Worker").apply { isDaemon = true }
+        val threadId = AtomicInteger(1)
+        // Bounded ThreadPoolExecutor prevents unbounded thread creation on low-RAM Google TV
+        workerExecutor = ThreadPoolExecutor(
+            8,
+            32,
+            30L,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue(128),
+            { r -> Thread(r, "TorHttpBridge-W${threadId.getAndIncrement()}").apply { isDaemon = true } },
+            ThreadPoolExecutor.DiscardOldestPolicy()
+        ).apply {
+            allowCoreThreadTimeOut(true)
         }
 
         acceptExecutor?.execute {
@@ -71,15 +84,12 @@ class LocalHttpToSocksBridge {
                     client.sendBufferSize = 128 * 1024
                     client.soTimeout = 60_000
                     workerExecutor?.execute { handleClient(client) }
-                } catch (e: IOException) {
-                    if (running.get()) {
-                        Log.w(TAG, "Accept error: ${e.message}")
-                    }
+                } catch (_: IOException) {
+                    // Server socket closed on stop()
                 }
             }
         }
 
-        Log.i(TAG, "HTTP-to-SOCKS5 bridge listening on 127.0.0.1:${server.localPort} -> $socksHost:$socksPort")
         return server.localPort
     }
 
@@ -183,7 +193,6 @@ class LocalHttpToSocksBridge {
                 relayBidirectional(clientIn, clientOut, upstream.getInputStream(), upstreamOut)
             }
         } catch (e: Exception) {
-            Log.d(TAG, "Proxy connection closed/failed: ${e.message}")
             runCatching {
                 sendError(client.getOutputStream(), 502, "Tor Proxy Error: ${e.message}")
             }

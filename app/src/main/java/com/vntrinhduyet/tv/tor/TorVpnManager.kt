@@ -1,5 +1,7 @@
 package com.vntrinhduyet.tv.tor
 
+import IPtProxy.Controller
+import IPtProxy.IPtProxy
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -59,9 +61,14 @@ class TorVpnManager(
 
     @Volatile
     private var torService: TorService? = null
+    private var ptController: Controller? = null
+    private var isSnowflakeRunning = false
     private var isBound = false
     private var receiverRegistered = false
     private var pollJob: Job? = null
+
+    val activeHttpBridgePort: Int
+        get() = (_state.value as? TorState.Connected)?.httpBridgePort ?: -1
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -188,6 +195,7 @@ class TorVpnManager(
     }
 
     private fun stopEmbeddedServiceOnly() {
+        stopSnowflakeTransport()
         if (isBound) {
             runCatching { appContext.unbindService(serviceConnection) }
             isBound = false
@@ -197,6 +205,29 @@ class TorVpnManager(
             appContext.stopService(Intent(appContext, TorService::class.java))
         }
         unregisterStatusReceiver()
+    }
+
+    private fun startSnowflakeTransport(): Long {
+        stopSnowflakeTransport()
+        val stateDir = File(appContext.filesDir, "pt_state").apply { mkdirs() }.absolutePath
+        val controller = IPtProxy.newController(stateDir, false, false, "ERROR", null).apply {
+            snowflakeIceServers = SNOWFLAKE_ICE_SERVERS
+            snowflakeBrokerUrl = SNOWFLAKE_BROKER_URL
+            snowflakeFrontDomains = SNOWFLAKE_FRONTS
+            snowflakeMaxPeers = 2L
+        }
+        controller.start(IPtProxy.Snowflake, "")
+        ptController = controller
+        isSnowflakeRunning = true
+        return controller.port(IPtProxy.Snowflake)
+    }
+
+    private fun stopSnowflakeTransport() {
+        if (isSnowflakeRunning) {
+            runCatching { ptController?.stop(IPtProxy.Snowflake) }
+            isSnowflakeRunning = false
+        }
+        ptController = null
     }
 
     private fun startEmbeddedTor(usePort443Only: Boolean) {
@@ -214,15 +245,25 @@ class TorVpnManager(
                 return@launch
             }
 
+            val useSnowflake = prefs.snowflakeBridge
+            var snowflakePort = 0L
+            if (useSnowflake) {
+                _state.value = TorState.Starting("Đang khởi chạy cầu nối Snowflake vượt chặn…")
+                snowflakePort = runCatching { startSnowflakeTransport() }.getOrElse { err ->
+                    _state.value = TorState.Error("Không thể khởi chạy cầu nối Snowflake: ${err.message}")
+                    return@launch
+                }
+            }
+
             _state.value = TorState.Starting(
-                if (usePort443Only) {
-                    "Đang khởi chạy Tor (cổng 80/443, IPv4)…"
-                } else {
-                    "Đang khởi chạy nhân Tor tích hợp…"
+                when {
+                    useSnowflake -> "Đang kết nối Tor qua cầu nối Snowflake…"
+                    usePort443Only -> "Đang khởi chạy Tor (cổng 80/443, IPv4)…"
+                    else -> "Đang khởi chạy nhân Tor tích hợp…"
                 }
             )
 
-            writeOptimizedTorrc(usePort443Only)
+            writeOptimizedTorrc(usePort443Only, snowflakePort)
             registerStatusReceiver()
 
             val intent = Intent(appContext, TorService::class.java).apply {
@@ -271,9 +312,10 @@ class TorVpnManager(
      * Minimal, 100% Tor 0.4.9-valid, low-RAM torrc:
      * - Caps queue memory (MaxMemInQueues 64 MB) for low-RAM Google TV
      * - Forces IPv4 to avoid broken IPv6 on TV routers
-     * - Uses ONLY `FascistFirewall 1` when firewallMode is enabled (no conflicting directives)
+     * - Supports Snowflake pluggable transport bridge via IPtProxy when enabled
+     * - Uses ONLY `FascistFirewall 1` when firewallMode is enabled (never combined with bridges/ReachableAddresses)
      */
-    private fun writeOptimizedTorrc(usePort443Only: Boolean) {
+    private fun writeOptimizedTorrc(usePort443Only: Boolean, snowflakePort: Long = 0L) {
         runCatching {
             val torrc = TorService.getTorrc(appContext)
             torrc.parentFile?.mkdirs()
@@ -283,7 +325,22 @@ class TorVpnManager(
             sb.appendLine("ClientUseIPv6 0")
             sb.appendLine("MaxMemInQueues 64 MB")
             sb.appendLine("AvoidDiskWrites 1")
-            if (usePort443Only) {
+            if (snowflakePort > 0L) {
+                sb.appendLine("UseBridges 1")
+                sb.appendLine("ClientTransportPlugin snowflake socks5 127.0.0.1:$snowflakePort")
+                sb.appendLine(
+                    "Bridge snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 " +
+                        "fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 " +
+                        "url=$SNOWFLAKE_BROKER_URL fronts=$SNOWFLAKE_FRONTS " +
+                        "ice=$SNOWFLAKE_ICE_SERVERS utls-imitate=hellorandomizedalpn"
+                )
+                sb.appendLine(
+                    "Bridge snowflake 192.0.2.4:80 8838024498816A039FCBBAB14E6F40A0843051FA " +
+                        "fingerprint=8838024498816A039FCBBAB14E6F40A0843051FA " +
+                        "url=$SNOWFLAKE_BROKER_URL fronts=$SNOWFLAKE_FRONTS " +
+                        "ice=$SNOWFLAKE_ICE_SERVERS utls-imitate=hellorandomizedalpn"
+                )
+            } else if (usePort443Only) {
                 sb.appendLine("FascistFirewall 1")
             }
             torrc.writeText(sb.toString())
@@ -463,5 +520,14 @@ class TorVpnManager(
     fun release() {
         stopTor()
         scope.cancel()
+    }
+
+    companion object {
+        private const val SNOWFLAKE_BROKER_URL = "https://1098762253.rsc.cdn77.org/"
+        private const val SNOWFLAKE_FRONTS = "www.cdn77.com,www.phpmyadmin.net"
+        private const val SNOWFLAKE_ICE_SERVERS =
+            "stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478," +
+                "stun:stun.dus.net:3478,stun:stun.epygi.com:3478,stun:stun.sonetel.com:3478," +
+                "stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.voys.nl:3478"
     }
 }

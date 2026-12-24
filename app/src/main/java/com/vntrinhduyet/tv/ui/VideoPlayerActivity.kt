@@ -16,15 +16,25 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import java.io.IOException
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URL
 
 /**
  * Native hardware-accelerated Media3 ExoPlayer activity for butter-smooth HLS (.m3u8) and MP4
@@ -51,6 +61,7 @@ class VideoPlayerActivity : AppCompatActivity() {
         val userAgent = intent.getStringExtra(EXTRA_USER_AGENT).orEmpty()
         val cookie = intent.getStringExtra(EXTRA_COOKIE).orEmpty()
         val title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
+        val torHttpProxyPort = intent.getIntExtra(EXTRA_TOR_HTTP_PROXY_PORT, -1)
 
         if (streamUrl.isBlank()) {
             finish()
@@ -98,7 +109,7 @@ class VideoPlayerActivity : AppCompatActivity() {
         root.addView(tvOverlayStatus)
         setContentView(root)
 
-        initPlayer(streamUrl, referer, userAgent, cookie, title)
+        initPlayer(streamUrl, referer, userAgent, cookie, title, torHttpProxyPort)
     }
 
     private fun initPlayer(
@@ -106,20 +117,27 @@ class VideoPlayerActivity : AppCompatActivity() {
         referer: String,
         userAgent: String,
         cookie: String,
-        title: String
+        title: String,
+        torHttpProxyPort: Int
     ) {
         val headers = mutableMapOf<String, String>()
         if (referer.isNotBlank()) headers["Referer"] = referer
         if (cookie.isNotBlank()) headers["Cookie"] = cookie
 
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(15_000)
-            .apply {
-                if (userAgent.isNotBlank()) setUserAgent(userAgent)
-                if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
+        val dataSourceFactory: DataSource.Factory = if (torHttpProxyPort > 0) {
+            DataSource.Factory {
+                ProxiedHttpDataSource(torHttpProxyPort, userAgent, headers)
             }
+        } else {
+            DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(15_000)
+                .apply {
+                    if (userAgent.isNotBlank()) setUserAgent(userAgent)
+                    if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
+                }
+        }
 
         // Tuned buffer for low-RAM Google TV
         val loadControl = DefaultLoadControl.Builder()
@@ -132,7 +150,7 @@ class VideoPlayerActivity : AppCompatActivity() {
             .build()
 
         val exo = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setLoadControl(loadControl)
             .build()
 
@@ -236,5 +254,88 @@ class VideoPlayerActivity : AppCompatActivity() {
         const val EXTRA_USER_AGENT = "user_agent"
         const val EXTRA_COOKIE = "cookie"
         const val EXTRA_TITLE = "title"
+        const val EXTRA_TOR_HTTP_PROXY_PORT = "tor_http_proxy_port"
+    }
+}
+
+/**
+ * Lightweight Media3 DataSource that routes ExoPlayer HTTP/HLS requests through
+ * VNTrinhDuyet's local Tor HTTP-to-SOCKS5 bridge when `exoPlayerViaTor` is enabled.
+ */
+@OptIn(UnstableApi::class)
+private class ProxiedHttpDataSource(
+    private val proxyPort: Int,
+    private val userAgent: String,
+    private val defaultHeaders: Map<String, String>
+) : BaseDataSource(true) {
+
+    private var connection: HttpURLConnection? = null
+    private var inputStream: InputStream? = null
+    private var currentUri: Uri? = null
+    private var bytesRemaining: Long = C.LENGTH_UNSET.toLong()
+
+    override fun open(dataSpec: DataSpec): Long {
+        currentUri = dataSpec.uri
+        transferInitializing(dataSpec)
+        val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort))
+        val conn = (URL(dataSpec.uri.toString()).openConnection(proxy) as HttpURLConnection).apply {
+            connectTimeout = 20_000
+            readTimeout = 25_000
+            instanceFollowRedirects = true
+            if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
+            defaultHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+            dataSpec.httpRequestHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+            if (dataSpec.position > 0) {
+                val range = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                    "bytes=${dataSpec.position}-${dataSpec.position + dataSpec.length - 1}"
+                } else {
+                    "bytes=${dataSpec.position}-"
+                }
+                setRequestProperty("Range", range)
+            }
+        }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            conn.disconnect()
+            throw IOException("HTTP $code via Tor proxy")
+        }
+        connection = conn
+        inputStream = conn.inputStream
+        bytesRemaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+            dataSpec.length
+        } else {
+            val len = conn.contentLengthLong
+            if (len >= 0) len else C.LENGTH_UNSET.toLong()
+        }
+        transferStarted(dataSpec)
+        return bytesRemaining
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
+        val toRead = if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
+            minOf(length.toLong(), bytesRemaining).toInt()
+        } else {
+            length
+        }
+        val read = inputStream?.read(buffer, offset, toRead) ?: C.RESULT_END_OF_INPUT
+        if (read == -1) return C.RESULT_END_OF_INPUT
+        if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
+            bytesRemaining -= read
+        }
+        bytesTransferred(read)
+        return read
+    }
+
+    override fun getUri(): Uri? = currentUri
+
+    override fun close() {
+        runCatching { inputStream?.close() }
+        inputStream = null
+        runCatching { connection?.disconnect() }
+        connection = null
+        currentUri = null
+        transferEnded()
     }
 }

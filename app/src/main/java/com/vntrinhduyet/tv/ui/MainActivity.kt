@@ -1,13 +1,15 @@
 package com.vntrinhduyet.tv.ui
 
 import android.annotation.SuppressLint
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
-import android.util.Patterns
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -37,6 +39,7 @@ import com.vntrinhduyet.tv.tor.TorPrefs
 import com.vntrinhduyet.tv.tor.TorState
 import com.vntrinhduyet.tv.tor.TorVpnManager
 import com.vntrinhduyet.tv.util.AdBlocker
+import com.vntrinhduyet.tv.util.UrlUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,7 +47,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import java.net.URLEncoder
 
 class MainActivity : AppCompatActivity() {
 
@@ -65,6 +67,10 @@ class MainActivity : AppCompatActivity() {
     private var detectedStreamUrl: String? = null
     @Volatile
     private var detectedStreamReferer: String? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val hideFloatingExoRunnable = Runnable {
+        binding.floatingExoBanner.visibility = View.GONE
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -152,6 +158,7 @@ class MainActivity : AppCompatActivity() {
                     detectedStreamReferer = request.requestHeaders?.get("Referer")
                     binding.chipExoPlayer.post {
                         binding.chipExoPlayer.visibility = View.VISIBLE
+                        showFloatingExoBanner()
                     }
                 }
                 return super.shouldInterceptRequest(view, request)
@@ -174,6 +181,8 @@ class MainActivity : AppCompatActivity() {
                 detectedStreamUrl = null
                 detectedStreamReferer = null
                 binding.chipExoPlayer.visibility = View.GONE
+                binding.floatingExoBanner.visibility = View.GONE
+                mainHandler.removeCallbacks(hideFloatingExoRunnable)
                 binding.btnReload.setImageResource(R.drawable.ic_stop)
                 binding.progressBar.visibility = View.VISIBLE
                 if (!url.isNullOrBlank() && !binding.etUrl.hasFocus()) {
@@ -271,8 +280,7 @@ class MainActivity : AppCompatActivity() {
                     runCatching { window.setSustainedPerformanceMode(false) }
                 }
 
-                binding.toolbarLayout.visibility = View.VISIBLE
-                binding.quickBookmarksBar.visibility = View.VISIBLE
+                setToolbarVisible(!(cursorController.isActive && prefs.autoHideToolbar))
                 binding.tvHintBar.visibility = View.VISIBLE
                 binding.tvPageTitle.visibility = View.VISIBLE
                 if (cursorController.isActive) {
@@ -394,9 +402,23 @@ class MainActivity : AppCompatActivity() {
 
     private fun focusToolbar() {
         exitWebInputMode(clearFocus = false)
+        setToolbarVisible(true)
         updateCursorModeUi(false)
         binding.webView.clearFocus()
         binding.btnHome.requestFocus()
+    }
+
+    private fun setToolbarVisible(visible: Boolean) {
+        val v = if (visible) View.VISIBLE else View.GONE
+        binding.toolbarLayout.visibility = v
+        binding.quickBookmarksBar.visibility = v
+    }
+
+    private fun showFloatingExoBanner() {
+        if (customFullscreenView != null) return
+        mainHandler.removeCallbacks(hideFloatingExoRunnable)
+        binding.floatingExoBanner.visibility = View.VISIBLE
+        mainHandler.postDelayed(hideFloatingExoRunnable, 10_000L)
     }
 
     private fun setupImeListener() {
@@ -521,6 +543,9 @@ class MainActivity : AppCompatActivity() {
         binding.chipExoPlayer.setOnClickListener {
             launchNativeExoPlayer()
         }
+        binding.floatingExoBanner.setOnClickListener {
+            launchNativeExoPlayer()
+        }
         binding.chipExoPlayer.setOnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
                 enterCursorMode()
@@ -539,12 +564,14 @@ class MainActivity : AppCompatActivity() {
         }
         val currentPageUrl = binding.webView.url.orEmpty()
         val cookie = runCatching { CookieManager.getInstance().getCookie(currentPageUrl) }.getOrNull().orEmpty()
+        val torProxyPort = if (prefs.exoPlayerViaTor) torManager.activeHttpBridgePort else -1
         val intent = Intent(this, VideoPlayerActivity::class.java).apply {
             putExtra(VideoPlayerActivity.EXTRA_STREAM_URL, streamUrl)
             putExtra(VideoPlayerActivity.EXTRA_REFERER, detectedStreamReferer ?: currentPageUrl)
             putExtra(VideoPlayerActivity.EXTRA_USER_AGENT, binding.webView.settings.userAgentString)
             putExtra(VideoPlayerActivity.EXTRA_COOKIE, cookie)
             putExtra(VideoPlayerActivity.EXTRA_TITLE, binding.tvPageTitle.text?.toString().orEmpty())
+            putExtra(VideoPlayerActivity.EXTRA_TOR_HTTP_PROXY_PORT, torProxyPort)
         }
         startActivity(intent)
     }
@@ -615,22 +642,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadUrlOrSearch(input: String) {
-        val trimmed = input.trim()
-        val finalUrl = when {
-            trimmed.startsWith("http://", ignoreCase = true) ||
-                trimmed.startsWith("https://", ignoreCase = true) -> trimmed
-
-            trimmed.endsWith(".onion", ignoreCase = true) ||
-                trimmed.contains(".onion/", ignoreCase = true) -> "http://$trimmed"
-
-            !trimmed.contains(" ") &&
-                (Patterns.WEB_URL.matcher(trimmed).matches() || trimmed.contains(".")) -> "https://$trimmed"
-
-            else -> {
-                val encoded = URLEncoder.encode(trimmed, "UTF-8")
-                "https://duckduckgo.com/?q=$encoded"
-            }
-        }
+        val finalUrl = UrlUtils.normalizeInput(input)
         binding.etUrl.setText(finalUrl)
         binding.webView.loadUrl(finalUrl)
     }
@@ -638,6 +650,9 @@ class MainActivity : AppCompatActivity() {
     private fun enterCursorMode() {
         hideKeyboard()
         currentFocus?.clearFocus()
+        if (prefs.autoHideToolbar) {
+            setToolbarVisible(false)
+        }
         updateCursorModeUi(true)
     }
 
@@ -723,6 +738,17 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // Quick shortcut: pressing PLAY on TV remote launches ExoPlayer immediately when a stream is detected
+        if (customFullscreenView == null &&
+            !isTypingInWebInput &&
+            detectedStreamUrl != null &&
+            event.action == KeyEvent.ACTION_DOWN &&
+            (event.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY || event.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+        ) {
+            launchNativeExoPlayer()
+            return true
+        }
+
         // MENU button on TV remote toggles between Virtual Cursor Mode and Toolbar
         if (event.keyCode == KeyEvent.KEYCODE_MENU && event.action == KeyEvent.ACTION_DOWN) {
             if (isTypingInWebInput) {
@@ -802,7 +828,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            runCatching { binding.webView.clearCache(false) }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        runCatching { binding.webView.clearCache(false) }
+    }
+
     override fun onDestroy() {
+        mainHandler.removeCallbacks(hideFloatingExoRunnable)
         cursorController.stopMovement()
         uiScope.cancel()
         torManager.release()

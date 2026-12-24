@@ -69,7 +69,11 @@ object AdBlocker {
     )
 
     fun isAdUrl(uri: Uri?): Boolean {
-        val host = uri?.host?.lowercase(Locale.ROOT) ?: return false
+        return isAdHost(uri?.host)
+    }
+
+    fun isAdHost(rawHost: String?): Boolean {
+        val host = rawHost?.lowercase(Locale.ROOT) ?: return false
         if (blockedHosts.contains(host)) return true
 
         // Walk parent domain suffixes (e.g. a.b.doubleclick.net -> b.doubleclick.net -> doubleclick.net)
