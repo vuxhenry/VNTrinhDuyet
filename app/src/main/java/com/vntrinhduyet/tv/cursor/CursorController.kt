@@ -1,17 +1,27 @@
 package com.vntrinhduyet.tv.cursor
 
+import android.animation.ObjectAnimator
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.Choreographer
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.animation.DecelerateInterpolator
 import android.webkit.WebView
+import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.pow
 
 /**
- * Translates Google TV D-pad events into smooth virtual cursor movement,
- * edge auto-scrolling, web-input detection, and reliable top-edge return to the Toolbar.
+ * VSync-synchronized (Choreographer) Google TV D-pad virtual cursor & smooth scrolling controller.
+ *
+ * Smoothness optimizations:
+ * - Drives cursor & edge-scrolling on exact hardware VSync ticks (zero Handler.postDelayed judder)
+ * - Sub-pixel fractional scroll accumulator for uniform frame-to-frame motion
+ * - Gentle kinetic deceleration (glide) when releasing D-pad after scrolling
+ * - Only jumps to Toolbar when webpage is truly scrolled to the very top
  */
 class CursorController(
     private val cursorView: VirtualCursorView,
@@ -25,88 +35,195 @@ class CursorController(
     val isActive: Boolean get() = active
 
     private val handler = Handler(Looper.getMainLooper())
+    private val choreographer = Choreographer.getInstance()
+
     private var dirX = 0
     private var dirY = 0
-    private var holdStartTimeMs = 0L
-    private var lastFrameTimeMs = 0L
-    private var isMoving = false
+    private var holdStartTimeNanos = 0L
+    private var lastFrameTimeNanos = 0L
+    private var isLoopRunning = false
     private var topEdgeStuckFrames = 0
+
+    // Sub-pixel scroll accumulators & kinetic glide velocity (px/sec)
+    private var scrollRemX = 0f
+    private var scrollRemY = 0f
+    private var scrollVelX = 0f
+    private var scrollVelY = 0f
+    private var pageScrollAnimator: ObjectAnimator? = null
 
     private val density = cursorView.resources.displayMetrics.density
 
-    private val moveRunnable = object : Runnable {
-        override fun run() {
-            if (!active || (dirX == 0 && dirY == 0)) {
-                isMoving = false
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!active) {
+                isLoopRunning = false
                 return
             }
 
-            val now = SystemClock.uptimeMillis()
-            val dtSec = ((now - lastFrameTimeMs).coerceIn(8L, 48L)) / 1000f
-            lastFrameTimeMs = now
-
-            val holdSec = ((now - holdStartTimeMs) / 1000f).coerceAtLeast(0f)
-            val accelFactor = 1f + min(holdSec / 0.50f, 1f) * 2.5f
-
-            val baseSpeedDpPerSec = when (speedLevel) {
-                1 -> 160f
-                3 -> 340f
-                else -> 240f
+            val dtSec = if (lastFrameTimeNanos == 0L) {
+                1f / 60f
+            } else {
+                ((frameTimeNanos - lastFrameTimeNanos) / 1_000_000_000f).coerceIn(0.004f, 0.04f)
             }
-            val stepPx = baseSpeedDpPerSec * density * accelFactor * dtSec
+            lastFrameTimeNanos = frameTimeNanos
 
-            val curX = cursorView.cursorX
-            val curY = cursorView.cursorY
-            val maxX = (cursorView.width - 1).coerceAtLeast(0).toFloat()
-            val maxY = (cursorView.height - 1).coerceAtLeast(0).toFloat()
+            val hasInput = (dirX != 0 || dirY != 0)
+            var keepRunning = false
 
-            val nextX = (curX + dirX * stepPx).coerceIn(0f, maxX)
-            val nextY = (curY + dirY * stepPx).coerceIn(0f, maxY)
-            cursorView.setCursorPosition(nextX, nextY)
+            if (hasInput) {
+                keepRunning = true
+                val holdSec = ((frameTimeNanos - holdStartTimeNanos) / 1_000_000_000f).coerceAtLeast(0f)
+                // Smooth quadratic ease-in acceleration
+                val t = min(holdSec / 0.55f, 1f)
+                val accelFactor = 1f + (t * t * 2.4f)
 
-            // Edge auto-scrolling
-            val edgeMargin = 24f * density
-            val scrollStep = (stepPx * 1.15f).toInt().coerceAtLeast(12)
-
-            if (dirY > 0 && nextY >= maxY - edgeMargin) {
-                if (webView.canScrollVertically(1)) {
-                    webView.scrollBy(0, scrollStep)
+                val baseSpeedDpPerSec = when (speedLevel) {
+                    1 -> 165f
+                    3 -> 340f
+                    else -> 245f
                 }
-                topEdgeStuckFrames = 0
-            } else if (dirY < 0 && nextY <= edgeMargin) {
-                if (canPageScrollUp()) {
-                    val beforeScrollY = webView.scrollY
-                    webView.scrollBy(0, -scrollStep)
-                    // Only count as truly at top if scrollY is already 0 and did not move
-                    if (webView.scrollY == 0 && beforeScrollY == 0 && !webView.canScrollVertically(-1)) {
+                val speedPxPerSec = baseSpeedDpPerSec * density * accelFactor
+                val stepPx = speedPxPerSec * dtSec
+
+                val curX = cursorView.cursorX
+                val curY = cursorView.cursorY
+                val maxX = (cursorView.width - 1).coerceAtLeast(0).toFloat()
+                val maxY = (cursorView.height - 1).coerceAtLeast(0).toFloat()
+
+                val nextX = (curX + dirX * stepPx).coerceIn(0f, maxX)
+                val nextY = (curY + dirY * stepPx).coerceIn(0f, maxY)
+                cursorView.setCursorPosition(nextX, nextY)
+
+                // Smooth VSync edge scrolling with sub-pixel precision
+                val edgeMargin = 26f * density
+                val targetScrollSpeed = speedPxPerSec * 1.45f
+
+                if (dirY > 0 && nextY >= maxY - edgeMargin) {
+                    if (webView.canScrollVertically(1)) {
+                        scrollVelY = lerp(scrollVelY, targetScrollSpeed, 0.28f)
+                        applySubPixelScrollY(scrollVelY * dtSec)
+                    } else {
+                        scrollVelY = 0f
+                    }
+                    topEdgeStuckFrames = 0
+                } else if (dirY < 0 && nextY <= edgeMargin) {
+                    if (canPageScrollUp()) {
+                        val beforeScrollY = webView.scrollY
+                        scrollVelY = lerp(scrollVelY, -targetScrollSpeed, 0.28f)
+                        applySubPixelScrollY(scrollVelY * dtSec)
+                        if (webView.scrollY == 0 && beforeScrollY == 0 && !webView.canScrollVertically(-1)) {
+                            scrollVelY = 0f
+                            topEdgeStuckFrames++
+                            if (nextY <= 4f * density && topEdgeStuckFrames >= 6) {
+                                jumpToToolbar()
+                                return
+                            }
+                        } else {
+                            topEdgeStuckFrames = 0
+                        }
+                    } else if (nextY <= 4f * density) {
+                        scrollVelY = 0f
                         topEdgeStuckFrames++
-                        if (nextY <= 4f * density && topEdgeStuckFrames >= 6) {
+                        if (topEdgeStuckFrames >= 6) {
                             jumpToToolbar()
                             return
                         }
                     } else {
                         topEdgeStuckFrames = 0
                     }
-                } else if (nextY <= 4f * density) {
-                    topEdgeStuckFrames++
-                    if (topEdgeStuckFrames >= 6) {
-                        jumpToToolbar()
-                        return
-                    }
                 } else {
                     topEdgeStuckFrames = 0
+                    scrollVelY = 0f
+                }
+
+                if (dirX > 0 && nextX >= maxX - edgeMargin && webView.canScrollHorizontally(1)) {
+                    scrollVelX = lerp(scrollVelX, targetScrollSpeed, 0.28f)
+                    applySubPixelScrollX(scrollVelX * dtSec)
+                } else if (dirX < 0 && nextX <= edgeMargin && webView.canScrollHorizontally(-1)) {
+                    scrollVelX = lerp(scrollVelX, -targetScrollSpeed, 0.28f)
+                    applySubPixelScrollX(scrollVelX * dtSec)
+                } else {
+                    scrollVelX = 0f
                 }
             } else {
-                topEdgeStuckFrames = 0
+                // Smooth kinetic glide (deceleration) when D-pad is released after scrolling
+                val damping = 0.82f.pow(dtSec * 60f)
+                if (abs(scrollVelY) > 25f) {
+                    scrollVelY *= damping
+                    val canContinue = if (scrollVelY > 0) webView.canScrollVertically(1) else canPageScrollUp()
+                    if (canContinue) {
+                        applySubPixelScrollY(scrollVelY * dtSec)
+                        keepRunning = true
+                    } else {
+                        scrollVelY = 0f
+                        scrollRemY = 0f
+                    }
+                } else {
+                    scrollVelY = 0f
+                    scrollRemY = 0f
+                }
+
+                if (abs(scrollVelX) > 25f) {
+                    scrollVelX *= damping
+                    val canContinue = if (scrollVelX > 0) webView.canScrollHorizontally(1) else webView.canScrollHorizontally(-1)
+                    if (canContinue) {
+                        applySubPixelScrollX(scrollVelX * dtSec)
+                        keepRunning = true
+                    } else {
+                        scrollVelX = 0f
+                        scrollRemX = 0f
+                    }
+                } else {
+                    scrollVelX = 0f
+                    scrollRemX = 0f
+                }
             }
 
-            if (dirX > 0 && nextX >= maxX - edgeMargin && webView.canScrollHorizontally(1)) {
-                webView.scrollBy(scrollStep, 0)
-            } else if (dirX < 0 && nextX <= edgeMargin && webView.canScrollHorizontally(-1)) {
-                webView.scrollBy(-scrollStep, 0)
+            if (keepRunning) {
+                choreographer.postFrameCallback(this)
+            } else {
+                isLoopRunning = false
+                lastFrameTimeNanos = 0L
             }
+        }
+    }
 
-            handler.postDelayed(this, 16L)
+    private fun applySubPixelScrollY(deltaPx: Float) {
+        scrollRemY += deltaPx
+        val intDelta = scrollRemY.toInt()
+        if (intDelta != 0) {
+            scrollRemY -= intDelta
+            webView.scrollBy(0, intDelta)
+        }
+    }
+
+    private fun applySubPixelScrollX(deltaPx: Float) {
+        scrollRemX += deltaPx
+        val intDelta = scrollRemX.toInt()
+        if (intDelta != 0) {
+            scrollRemX -= intDelta
+            webView.scrollBy(intDelta, 0)
+        }
+    }
+
+    private fun lerp(a: Float, b: Float, f: Float): Float = a + (b - a) * f
+
+    private fun ensureLoopRunning() {
+        if (!isLoopRunning) {
+            isLoopRunning = true
+            lastFrameTimeNanos = 0L
+            choreographer.postFrameCallback(frameCallback)
+        }
+    }
+
+    private fun smoothScrollByPage(deltaY: Int) {
+        pageScrollAnimator?.cancel()
+        val startY = webView.scrollY
+        val targetY = (startY + deltaY).coerceAtLeast(0)
+        pageScrollAnimator = ObjectAnimator.ofInt(webView, "scrollY", startY, targetY).apply {
+            duration = 280L
+            interpolator = DecelerateInterpolator(1.8f)
+            start()
         }
     }
 
@@ -131,9 +248,15 @@ class CursorController(
     fun stopMovement() {
         dirX = 0
         dirY = 0
-        isMoving = false
+        scrollVelX = 0f
+        scrollVelY = 0f
+        scrollRemX = 0f
+        scrollRemY = 0f
         topEdgeStuckFrames = 0
-        handler.removeCallbacks(moveRunnable)
+        isLoopRunning = false
+        lastFrameTimeNanos = 0L
+        choreographer.removeFrameCallback(frameCallback)
+        pageScrollAnimator?.cancel()
     }
 
     fun handleKeyEvent(event: KeyEvent): Boolean {
@@ -142,15 +265,15 @@ class CursorController(
         val keyCode = event.keyCode
         val action = event.action
 
-        // Page scrolling keys on TV remotes
+        // Smooth page scrolling keys on TV remotes
         if (action == KeyEvent.ACTION_DOWN) {
             when (keyCode) {
                 KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                    webView.scrollBy(0, (webView.height * 0.65f).toInt())
+                    smoothScrollByPage((webView.height * 0.65f).toInt())
                     return true
                 }
                 KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                    webView.scrollBy(0, -(webView.height * 0.65f).toInt())
+                    smoothScrollByPage(-(webView.height * 0.65f).toInt())
                     return true
                 }
             }
@@ -164,9 +287,9 @@ class CursorController(
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
                 if (action == KeyEvent.ACTION_DOWN) {
                     if (event.repeatCount == 0) {
+                        pageScrollAnimator?.cancel()
                         when (keyCode) {
                             KeyEvent.KEYCODE_DPAD_UP -> {
-                                // Only jump to Toolbar if cursor is at top edge AND webpage is already scrolled to top
                                 if (cursorView.cursorY <= 8f * density && !canPageScrollUp()) {
                                     jumpToToolbar()
                                     return true
@@ -177,14 +300,9 @@ class CursorController(
                             KeyEvent.KEYCODE_DPAD_LEFT -> dirX = -1
                             KeyEvent.KEYCODE_DPAD_RIGHT -> dirX = 1
                         }
-                        if (!isMoving) {
-                            isMoving = true
-                            val now = SystemClock.uptimeMillis()
-                            holdStartTimeMs = now
-                            lastFrameTimeMs = now
-                            nudgeSingleStep()
-                            handler.postDelayed(moveRunnable, 16L)
-                        }
+                        holdStartTimeNanos = System.nanoTime()
+                        nudgeSingleStep()
+                        ensureLoopRunning()
                     }
                     return true
                 } else if (action == KeyEvent.ACTION_UP) {
@@ -194,9 +312,7 @@ class CursorController(
                         KeyEvent.KEYCODE_DPAD_LEFT -> if (dirX < 0) dirX = 0
                         KeyEvent.KEYCODE_DPAD_RIGHT -> if (dirX > 0) dirX = 0
                     }
-                    if (dirX == 0 && dirY == 0) {
-                        stopMovement()
-                    }
+                    // Let Choreographer smoothly glide scrollVel to 0 if scrolling was active
                     return true
                 }
             }

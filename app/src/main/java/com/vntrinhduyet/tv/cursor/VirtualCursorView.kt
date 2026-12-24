@@ -56,6 +56,7 @@ class VirtualCursorView @JvmOverloads constructor(
 
     private val density = resources.displayMetrics.density
     private val autoHideHandler = Handler(Looper.getMainLooper())
+    private var lastAutoHideScheduleMs = 0L
     private val autoHideRunnable = Runnable {
         if (isCursorActive) {
             animate().alpha(0f).setDuration(250L).withEndAction {
@@ -126,18 +127,20 @@ class VirtualCursorView @JvmOverloads constructor(
     }
 
     fun revealCursor() {
-        autoHideHandler.removeCallbacks(autoHideRunnable)
-        animate().cancel()
-        alpha = 1f
-        if (visibility != VISIBLE) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (visibility != VISIBLE || alpha < 1f) {
+            autoHideHandler.removeCallbacks(autoHideRunnable)
+            animate().cancel()
+            alpha = 1f
             visibility = VISIBLE
+            lastAutoHideScheduleMs = now
+            autoHideHandler.postDelayed(autoHideRunnable, AUTO_HIDE_DELAY_MS)
+        } else if (now - lastAutoHideScheduleMs > 600L) {
+            // Throttle rescheduling so 60Hz movement doesn't churn Handler queue every frame
+            lastAutoHideScheduleMs = now
+            autoHideHandler.removeCallbacks(autoHideRunnable)
+            autoHideHandler.postDelayed(autoHideRunnable, AUTO_HIDE_DELAY_MS)
         }
-        scheduleAutoHide()
-    }
-
-    private fun scheduleAutoHide() {
-        autoHideHandler.removeCallbacks(autoHideRunnable)
-        autoHideHandler.postDelayed(autoHideRunnable, AUTO_HIDE_DELAY_MS)
     }
 
     private fun cancelAutoHide() {
@@ -148,10 +151,15 @@ class VirtualCursorView @JvmOverloads constructor(
     fun setCursorPosition(x: Float, y: Float) {
         val maxX = (width - 1).coerceAtLeast(0).toFloat()
         val maxY = (height - 1).coerceAtLeast(0).toFloat()
-        cursorX = x.coerceIn(0f, maxX)
-        cursorY = y.coerceIn(0f, maxY)
+        val clampedX = x.coerceIn(0f, maxX)
+        val clampedY = y.coerceIn(0f, maxY)
         revealCursor()
-        invalidate()
+        // Avoid redundant fullscreen overlay redraws when cursor is pinned at the edge during scrolling
+        if (clampedX != cursorX || clampedY != cursorY) {
+            cursorX = clampedX
+            cursorY = clampedY
+            invalidate()
+        }
     }
 
     fun triggerClickRipple() {
