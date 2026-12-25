@@ -1,18 +1,22 @@
 package com.vntrinhduyet.tv.ui
 
 import android.annotation.SuppressLint
+import android.app.Dialog
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -26,9 +30,12 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebViewDatabase
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.AppCompatButton
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -67,6 +74,9 @@ class MainActivity : AppCompatActivity() {
     private var customFullscreenView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var lastBackPressMs = 0L
+    private var lastCursorBackPressMs = 0L
+    private var isBackLongPressHandled = false
+    private var exitConfirmDialog: Dialog? = null
 
     @Volatile
     private var detectedStreamUrl: String? = null
@@ -85,6 +95,12 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val hideFloatingExoRunnable = Runnable {
         binding.floatingExoBanner.visibility = View.GONE
+    }
+    private val backLongPressRunnable = Runnable {
+        if (!isFinishing && !isDestroyed && !isTypingInWebInput && customFullscreenView == null) {
+            isBackLongPressHandled = true
+            showExitConfirmDialog()
+        }
     }
     private val autoLaunchExoRunnable = Runnable {
         val url = detectedStreamUrl
@@ -875,8 +891,25 @@ class MainActivity : AppCompatActivity() {
             return true
         }
 
-        // Handle BACK button smartly for TV remote
+        // Handle BACK button smartly for TV remote:
+        // - Hold BACK (~600ms) anywhere -> show quick exit confirmation dialog
+        // - Fast double-tap BACK (<= 450ms) anywhere -> exit app immediately
+        // - Single BACK in cursor mode -> webView.goBack() (or focusToolbar if no history)
+        // - BACK on Toolbar -> skip web history & prompt double-BACK (2s) to exit
+        if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN) {
+            if (event.repeatCount == 0 && !isTypingInWebInput && customFullscreenView == null) {
+                isBackLongPressHandled = false
+                mainHandler.removeCallbacks(backLongPressRunnable)
+                mainHandler.postDelayed(backLongPressRunnable, 600L)
+            }
+            return true
+        }
         if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+            mainHandler.removeCallbacks(backLongPressRunnable)
+            if (isBackLongPressHandled) {
+                isBackLongPressHandled = false
+                return true
+            }
             if (isTypingInWebInput) {
                 exitWebInputMode(clearFocus = true)
                 return true
@@ -885,25 +918,29 @@ class MainActivity : AppCompatActivity() {
                 binding.webView.webChromeClient?.onHideCustomView()
                 return true
             }
-            if (binding.webView.canGoBack()) {
-                binding.webView.goBack()
-                return true
-            }
-            // If currently in cursor mode with no web history, BACK moves focus to the Toolbar!
-            if (cursorController.isActive) {
-                focusToolbar()
-                return true
-            }
             val now = System.currentTimeMillis()
+            // Fast double-tap BACK (<= 450ms) exits immediately from any page
+            if (now - lastCursorBackPressMs <= 450L) {
+                lastCursorBackPressMs = 0L
+                finish()
+                return true
+            }
+            if (cursorController.isActive) {
+                lastCursorBackPressMs = now
+                if (binding.webView.canGoBack()) {
+                    binding.webView.goBack()
+                } else {
+                    focusToolbar()
+                }
+                return true
+            }
+            // On Toolbar: skip webView.goBack() (Toolbar already has a dedicated Back button)
             if (now - lastBackPressMs < 2000L) {
                 finish()
             } else {
                 lastBackPressMs = now
                 Toast.makeText(this, "Nhấn BACK lần nữa để thoát trình duyệt", Toast.LENGTH_SHORT).show()
             }
-            return true
-        }
-        if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN) {
             return true
         }
 
@@ -957,9 +994,93 @@ class MainActivity : AppCompatActivity() {
         runCatching { binding.webView.clearCache(false) }
     }
 
+    private fun showExitConfirmDialog() {
+        if (exitConfirmDialog?.isShowing == true) return
+        cursorController.stopMovement()
+
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+
+        val dialog = Dialog(this, R.style.Theme_VNTrinhDuyetTV_Dialog)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_tv_dialog)
+            setPadding(dp(24), dp(22), dp(24), dp(22))
+            layoutParams = LinearLayout.LayoutParams(dp(440), LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+
+        val tvTitle = TextView(this).apply {
+            text = "Thoát VN Trình Duyệt TV?"
+            setTextColor(Color.parseColor("#F8FAFC"))
+            textSize = 18f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+
+        val tvMessage = TextView(this).apply {
+            text = "Phiên duyệt web hiện tại sẽ được đóng và dữ liệu tạm sẽ được xóa."
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 14f
+            setPadding(0, dp(10), 0, dp(18))
+        }
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+
+        val btnCancel = AppCompatButton(this).apply {
+            text = "Ở lại"
+            isAllCaps = false
+            setTextColor(Color.parseColor("#F8FAFC"))
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_tv_button)
+            isFocusable = true
+            setPadding(dp(20), 0, dp(20), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(42)
+            ).apply { marginEnd = dp(10) }
+            setOnClickListener { dialog.dismiss() }
+        }
+
+        val btnExit = AppCompatButton(this).apply {
+            text = "Thoát"
+            isAllCaps = false
+            setTextColor(Color.parseColor("#FCA5A5"))
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_tv_button)
+            isFocusable = true
+            setPadding(dp(22), 0, dp(22), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(42)
+            )
+            setOnClickListener {
+                dialog.dismiss()
+                finish()
+            }
+        }
+
+        btnRow.addView(btnCancel)
+        btnRow.addView(btnExit)
+        container.addView(tvTitle)
+        container.addView(tvMessage)
+        container.addView(btnRow)
+
+        dialog.setContentView(container)
+        dialog.setOnDismissListener { exitConfirmDialog = null }
+        exitConfirmDialog = dialog
+        dialog.show()
+        btnExit.requestFocus()
+    }
+
     override fun onDestroy() {
         mainHandler.removeCallbacks(hideFloatingExoRunnable)
         mainHandler.removeCallbacks(autoLaunchExoRunnable)
+        mainHandler.removeCallbacks(backLongPressRunnable)
+        exitConfirmDialog?.dismiss()
+        exitConfirmDialog = null
         cursorController.stopMovement()
         uiScope.cancel()
         torManager.release()
