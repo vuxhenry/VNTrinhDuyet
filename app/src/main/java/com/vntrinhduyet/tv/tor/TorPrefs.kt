@@ -49,11 +49,6 @@ class TorPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_AD_BLOCK, true)
         set(value) = prefs.edit().putBoolean(KEY_AD_BLOCK, value).apply()
 
-    /** Use Snowflake pluggable transport bridge (IPtProxy) to bypass ISP Tor blocks */
-    var snowflakeBridge: Boolean
-        get() = prefs.getBoolean(KEY_SNOWFLAKE_BRIDGE, false)
-        set(value) = prefs.edit().putBoolean(KEY_SNOWFLAKE_BRIDGE, value).apply()
-
     /** Auto-hide toolbar & bookmarks bar in cursor mode for maximum TV screen space */
     var autoHideToolbar: Boolean
         get() = prefs.getBoolean(KEY_AUTO_HIDE_TOOLBAR, false)
@@ -82,7 +77,6 @@ class TorPrefs(context: Context) {
         private const val KEY_FORCE_H264 = "force_h264_mode"
         private const val KEY_LOW_SPEC_720P = "low_spec_720p_mode"
         private const val KEY_AD_BLOCK = "ad_block_enabled"
-        private const val KEY_SNOWFLAKE_BRIDGE = "snowflake_bridge_enabled"
         private const val KEY_AUTO_HIDE_TOOLBAR = "auto_hide_toolbar"
         private const val KEY_EXO_VIA_TOR = "exo_player_via_tor"
         private const val KEY_AUTO_LAUNCH_EXO = "auto_launch_exo_player"

@@ -148,50 +148,6 @@
                     android:textSize="12sp" />
             </LinearLayout>
 
-            <!-- Snowflake Bridge Mode (IPtProxy censorship bypass) -->
-            <LinearLayout
-                android:id="@+id/cardSnowflakeBridge"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="10dp"
-                android:background="@drawable/bg_tv_card"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:padding="12dp">
-
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Dùng cầu nối Snowflake (Vượt chặn nhà mạng)"
-                        android:textColor="@color/tv_text_primary"
-                        android:textSize="14sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:text="Kết nối Tor qua cầu nối WebRTC tích hợp sẵn (không cần cài Orbot)"
-                        android:textColor="@color/tv_text_secondary"
-                        android:textSize="11sp" />
-                </LinearLayout>
-
-                <androidx.appcompat.widget.SwitchCompat
-                    android:id="@+id/switchSnowflakeBridge"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:clickable="false"
-                    android:focusable="false" />
-            </LinearLayout>
-
             <!-- Firewall Bypass Mode (Port 80/443 + IPv4) -->
             <LinearLayout
                 android:id="@+id/cardFirewallMode"

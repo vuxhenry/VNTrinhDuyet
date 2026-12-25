@@ -71,16 +71,6 @@ class TorSettingsDialog(
             }
         }
 
-        // Snowflake bridge mode (IPtProxy)
-        binding.cardSnowflakeBridge.setOnClickListener {
-            val next = !prefs.snowflakeBridge
-            prefs.snowflakeBridge = next
-            binding.switchSnowflakeBridge.isChecked = next
-            if (prefs.torEnabled) {
-                torManager.resetTorCacheAndReconnect()
-            }
-        }
-
         // Firewall bypass mode (ports 80/443 + IPv4)
         binding.cardFirewallMode.setOnClickListener {
             val next = !prefs.firewallMode
@@ -212,7 +202,6 @@ class TorSettingsDialog(
 
     private fun syncPreferencesToUi() {
         binding.switchTorVpn.isChecked = prefs.torEnabled || torManager.state.value !is TorState.Off
-        binding.switchSnowflakeBridge.isChecked = prefs.snowflakeBridge
         binding.switchFirewallMode.isChecked = prefs.firewallMode
         binding.switchAutoStartTor.isChecked = prefs.autoStartTor
         binding.switchForceH264.isChecked = prefs.forceH264

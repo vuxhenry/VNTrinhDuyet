@@ -4,12 +4,6 @@
 -keep class org.torproject.jni.** { *; }
 -keep class net.freehaven.tor.control.** { *; }
 
-# IPtProxy (Snowflake / obfs4 pluggable transports - Go JNI bindings)
--keep class IPtProxy.** { *; }
--keep class go.** { *; }
--dontwarn IPtProxy.**
--dontwarn go.**
-
 # AndroidX WebKit ProxyController
 -keep class androidx.webkit.** { *; }
 -keep class org.chromium.support_lib_boundary.** { *; }
