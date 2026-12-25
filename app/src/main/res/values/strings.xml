@@ -3,14 +3,13 @@
     <string name="app_name">VN Trình Duyệt TV</string>
     <string name="url_hint">Nhập địa chỉ web hoặc từ khóa tìm kiếm…</string>
     <string name="btn_go">Truy cập</string>
-    <string name="btn_cursor_mode">Con trỏ</string>
     <string name="btn_settings">Cài đặt</string>
     <string name="tor_status_off">TOR: TẮT</string>
     <string name="tor_status_connecting">TOR: Đang kết nối…</string>
     <string name="tor_status_on">TOR: ĐÃ BẬT</string>
     <string name="tor_status_error">TOR: LỖI</string>
     <string name="hint_cursor_active">Chế độ Con trỏ ảo: D-pad di chuyển • OK nhấn • Lên ở mép trên hoặc MENU để về thanh công cụ • BACK quay lại</string>
-    <string name="hint_toolbar_active">Thanh công cụ: D-pad chọn nút • Xuống hoặc chọn Con trỏ để điều khiển trang web • OK mở</string>
+    <string name="hint_toolbar_active">Thanh công cụ: D-pad chọn nút • Nhấn Xuống hoặc MENU để điều khiển trang web • OK mở</string>
 
     <!-- Settings Dialog -->
     <string name="settings_title">Cấu hình VPN TOR &amp; Trình duyệt</string>

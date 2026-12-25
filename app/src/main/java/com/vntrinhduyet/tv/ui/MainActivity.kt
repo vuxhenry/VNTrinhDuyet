@@ -619,15 +619,6 @@ class MainActivity : AppCompatActivity() {
             submitUrlInput()
         }
 
-        binding.btnCursorMode.setOnClickListener {
-            if (cursorController.isActive) {
-                updateCursorModeUi(false)
-                binding.etUrl.requestFocus()
-            } else {
-                enterCursorMode()
-            }
-        }
-
         binding.btnTorStatus.setOnClickListener {
             openTorSettingsDialog()
         }
@@ -792,7 +783,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateCursorModeUi(active: Boolean) {
         cursorController.setActive(active)
-        binding.btnCursorMode.isSelected = active
         binding.tvHintBar.text = getString(
             if (active) R.string.hint_cursor_active else R.string.hint_toolbar_active
         )
