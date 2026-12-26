@@ -206,7 +206,8 @@ class MainActivity : AppCompatActivity() {
         val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
         val isTvUiMode = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
         val hasLeanback = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
-        return isTvUiMode || hasLeanback
+        val noTouchscreen = !packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+        return isTvUiMode || hasLeanback || noTouchscreen
     }
 
     private fun applySystemBarsMode(fullscreen: Boolean) {
