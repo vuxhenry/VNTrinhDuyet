@@ -1,7 +1,11 @@
 package com.vntrinhduyet.tv.ui
 
 import android.app.Activity
+import android.app.UiModeManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -123,25 +127,6 @@ class VideoPlayerActivity : AppCompatActivity() {
             }
         }
 
-        val btnAspect = AppCompatButton(this).apply {
-            text = "Tỷ lệ"
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            textSize = 12f
-            background = ContextCompat.getDrawable(this@VideoPlayerActivity, R.drawable.bg_tv_button)
-            val padH = (12 * density).toInt()
-            setPadding(padH, 0, padH, 0)
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                (36 * density).toInt(),
-                Gravity.TOP or Gravity.END
-            ).apply {
-                topMargin = (16 * density).toInt()
-                marginEnd = (16 * density).toInt()
-            }
-            setOnClickListener { cycleResizeMode() }
-        }
-
         // Touch double-tap left/right to seek -10s / +10s on phones & tablets
         val gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -167,10 +152,40 @@ class VideoPlayerActivity : AppCompatActivity() {
 
         root.addView(playerView)
         root.addView(tvOverlayStatus)
-        root.addView(btnAspect)
+
+        // Only show floating aspect ratio button on touch phones/tablets (hide on Google TV)
+        if (!detectTvDevice()) {
+            val btnAspect = AppCompatButton(this).apply {
+                text = "Tỷ lệ"
+                isAllCaps = false
+                setTextColor(Color.WHITE)
+                textSize = 12f
+                background = ContextCompat.getDrawable(this@VideoPlayerActivity, R.drawable.bg_tv_button)
+                val padH = (12 * density).toInt()
+                setPadding(padH, 0, padH, 0)
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    (36 * density).toInt(),
+                    Gravity.TOP or Gravity.END
+                ).apply {
+                    topMargin = (16 * density).toInt()
+                    marginEnd = (16 * density).toInt()
+                }
+                setOnClickListener { cycleResizeMode() }
+            }
+            root.addView(btnAspect)
+        }
         setContentView(root)
 
         initPlayer(streamUrl, referer, userAgent, cookie, title, torHttpProxyPort, autoLaunched)
+    }
+
+    private fun detectTvDevice(): Boolean {
+        val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        val isTvUiMode = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+        val hasLeanback = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+        val noTouchscreen = !packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+        return isTvUiMode || hasLeanback || noTouchscreen
     }
 
     private fun initPlayer(
