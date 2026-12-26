@@ -2,9 +2,12 @@ package com.vntrinhduyet.tv.ui
 
 import android.annotation.SuppressLint
 import android.app.Dialog
+import android.app.UiModeManager
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
@@ -33,12 +36,15 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatButton
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.vntrinhduyet.tv.R
 import com.vntrinhduyet.tv.cursor.CursorController
 import com.vntrinhduyet.tv.databinding.ActivityMainBinding
@@ -71,6 +77,7 @@ class MainActivity : AppCompatActivity() {
 
     private var isPageLoading = false
     private var isTypingInWebInput = false
+    private var isTvDevice = false
     private var customFullscreenView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var lastBackPressMs = 0L
@@ -146,9 +153,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        isTvDevice = detectTvDevice()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+
+        applySystemBarsMode(fullscreen = isTvDevice)
 
         prefs = TorPrefs(this)
         torManager = TorVpnManager(this, prefs)
@@ -157,8 +167,14 @@ class MainActivity : AppCompatActivity() {
         setupVirtualCursor()
         setupToolbar()
         setupQuickBookmarks()
-        setupImeListener()
+        setupImeAndSystemInsets()
+        setupTouchBackGesture()
         observeTorState()
+
+        // On touch tablets (sw600dp, non-TV), hide TV-only bottom D-pad hint bar
+        if (!isTvDevice && resources.configuration.smallestScreenWidthDp >= 600) {
+            binding.bottomHintBar.visibility = View.GONE
+        }
 
         // Defer privacy cleanup off first draw frame; keep compiled JS/CSS cache for 2x-3x faster loads
         binding.webView.post {
@@ -176,9 +192,58 @@ class MainActivity : AppCompatActivity() {
         }
 
         loadUrlOrSearch(prefs.homeUrl)
-        // Start with cursor mode ready after initial toolbar focus
-        binding.etUrl.requestFocus()
-        updateCursorModeUi(false)
+        if (isTvDevice) {
+            binding.etUrl.requestFocus()
+            updateCursorModeUi(false)
+        } else {
+            cursorController.setActive(false)
+            binding.virtualCursorView.visibility = View.GONE
+            binding.webView.requestFocus()
+        }
+    }
+
+    private fun detectTvDevice(): Boolean {
+        val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        val isTvUiMode = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+        val hasLeanback = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+        return isTvUiMode || hasLeanback
+    }
+
+    private fun applySystemBarsMode(fullscreen: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (fullscreen) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    private fun setupTouchBackGesture() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (customFullscreenView != null) {
+                    binding.webView.webChromeClient?.onHideCustomView()
+                    return
+                }
+                if (binding.webView.canGoBack()) {
+                    binding.webView.goBack()
+                    return
+                }
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressMs < 2000L) {
+                    finish()
+                } else {
+                    lastBackPressMs = now
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Vuốt hoặc nhấn Quay lại lần nữa để thoát",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        })
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -197,7 +262,8 @@ class MainActivity : AppCompatActivity() {
             domStorageEnabled = true
             useWideViewPort = true
             loadWithOverviewMode = true
-            builtInZoomControls = false
+            // Enable smooth pinch-to-zoom on touch phones/tablets; disabled on TV
+            builtInZoomControls = !isTvDevice
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -331,12 +397,14 @@ class MainActivity : AppCompatActivity() {
                 binding.toolbarLayout.visibility = View.GONE
                 binding.quickBookmarksBar.visibility = View.GONE
                 binding.progressBar.visibility = View.GONE
+                binding.bottomHintBar.visibility = View.GONE
                 binding.tvHintBar.visibility = View.GONE
                 binding.tvPageTitle.visibility = View.GONE
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     runCatching { window.setSustainedPerformanceMode(true) }
                 }
+                applySystemBarsMode(fullscreen = true)
 
                 (window.decorView as ViewGroup).addView(
                     fsContainer,
@@ -358,12 +426,19 @@ class MainActivity : AppCompatActivity() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     runCatching { window.setSustainedPerformanceMode(false) }
                 }
+                applySystemBarsMode(fullscreen = isTvDevice)
 
-                setToolbarVisible(!(cursorController.isActive && prefs.autoHideToolbar))
-                binding.tvHintBar.visibility = View.VISIBLE
-                binding.tvPageTitle.visibility = View.VISIBLE
-                if (cursorController.isActive) {
-                    binding.virtualCursorView.revealCursor()
+                setToolbarVisible(!(isTvDevice && cursorController.isActive && prefs.autoHideToolbar))
+                if (isTvDevice) {
+                    binding.tvHintBar.visibility = View.VISIBLE
+                    binding.tvPageTitle.visibility = View.VISIBLE
+                    if (cursorController.isActive) {
+                        binding.virtualCursorView.revealCursor()
+                    }
+                } else {
+                    if (resources.configuration.smallestScreenWidthDp < 600) {
+                        binding.bottomHintBar.visibility = View.VISIBLE
+                    }
                 }
             }
         }
@@ -558,16 +633,24 @@ class MainActivity : AppCompatActivity() {
         mainHandler.postDelayed(hideFloatingExoRunnable, 10_000L)
     }
 
-    private fun setupImeListener() {
+    private fun setupImeAndSystemInsets() {
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, insets ->
             val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
             if (!imeVisible && isTypingInWebInput) {
                 isTypingInWebInput = false
-                if (!binding.etUrl.hasFocus()) {
+                if (isTvDevice && !binding.etUrl.hasFocus()) {
                     updateCursorModeUi(true)
                 }
             }
-            ViewCompat.onApplyWindowInsets(view, insets)
+            if (!isTvDevice && customFullscreenView == null) {
+                val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+                val imeInsets = insets.getInsets(WindowInsetsCompat.Type.ime())
+                val bottomPad = maxOf(sysBars.bottom, imeInsets.bottom)
+                view.setPadding(sysBars.left, sysBars.top, sysBars.right, bottomPad)
+            } else {
+                view.setPadding(0, 0, 0, 0)
+            }
+            insets
         }
     }
 
@@ -791,6 +874,10 @@ class MainActivity : AppCompatActivity() {
     private fun enterCursorMode() {
         hideKeyboard()
         currentFocus?.clearFocus()
+        if (!isTvDevice) {
+            binding.webView.requestFocus()
+            return
+        }
         if (prefs.autoHideToolbar) {
             setToolbarVisible(false)
         }
@@ -825,6 +912,7 @@ class MainActivity : AppCompatActivity() {
             context = this,
             prefs = prefs,
             torManager = torManager,
+            isTvDevice = isTvDevice,
             onCursorSpeedChanged = { speed ->
                 cursorController.speedLevel = speed
             },
@@ -849,6 +937,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // On touch phones/tablets, let standard Android touch, IME, and Gesture Back handle events
+        if (!isTvDevice) {
+            return super.dispatchKeyEvent(event)
+        }
+
         // Native TV remote media controls while watching fullscreen video
         if (customFullscreenView != null && event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {

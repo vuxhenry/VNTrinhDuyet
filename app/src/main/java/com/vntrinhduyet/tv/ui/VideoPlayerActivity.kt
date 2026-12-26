@@ -8,8 +8,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -18,6 +20,11 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.AppCompatButton
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -30,7 +37,9 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.vntrinhduyet.tv.R
 import com.vntrinhduyet.tv.util.VideoStreamDetector
 import java.io.IOException
 import java.io.InputStream
@@ -49,12 +58,17 @@ class VideoPlayerActivity : AppCompatActivity() {
     private var player: ExoPlayer? = null
     private lateinit var playerView: PlayerView
     private lateinit var tvOverlayStatus: TextView
+    private var resizeModeIndex = 0
     private val uiHandler = Handler(Looper.getMainLooper())
     private val hideStatusRunnable = Runnable { tvOverlayStatus.visibility = View.GONE }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             runCatching { window.setSustainedPerformanceMode(true) }
         }
@@ -109,8 +123,51 @@ class VideoPlayerActivity : AppCompatActivity() {
             }
         }
 
+        val btnAspect = AppCompatButton(this).apply {
+            text = "Tỷ lệ"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            background = ContextCompat.getDrawable(this@VideoPlayerActivity, R.drawable.bg_tv_button)
+            val padH = (12 * density).toInt()
+            setPadding(padH, 0, padH, 0)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                (36 * density).toInt(),
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = (16 * density).toInt()
+                marginEnd = (16 * density).toInt()
+            }
+            setOnClickListener { cycleResizeMode() }
+        }
+
+        // Touch double-tap left/right to seek -10s / +10s on phones & tablets
+        val gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                val exo = player ?: return false
+                val halfWidth = playerView.width / 2f
+                if (e.x >= halfWidth) {
+                    val next = (exo.currentPosition + 10_000L).coerceAtMost(exo.duration.coerceAtLeast(0L))
+                    exo.seekTo(next)
+                    showOverlayMessage("Tua tới +10 giây")
+                } else {
+                    val next = (exo.currentPosition - 10_000L).coerceAtLeast(0L)
+                    exo.seekTo(next)
+                    showOverlayMessage("Tua lùi -10 giây")
+                }
+                playerView.showController()
+                return true
+            }
+        })
+        playerView.setOnTouchListener { _, ev ->
+            gestureDetector.onTouchEvent(ev)
+            false
+        }
+
         root.addView(playerView)
         root.addView(tvOverlayStatus)
+        root.addView(btnAspect)
         setContentView(root)
 
         initPlayer(streamUrl, referer, userAgent, cookie, title, torHttpProxyPort, autoLaunched)
@@ -194,6 +251,18 @@ class VideoPlayerActivity : AppCompatActivity() {
             if (title.isNotBlank()) "ExoPlayer: $title • OK: Tạm dừng • Trái/Phải: ±10s • BACK: Quay lại"
             else "Trình phát mượt ExoPlayer • OK: Tạm dừng • Trái/Phải: ±10s • BACK: Quay lại"
         )
+    }
+
+    private fun cycleResizeMode() {
+        val modes = listOf(
+            AspectRatioFrameLayout.RESIZE_MODE_FIT to "Tỷ lệ: Vừa khung",
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "Tỷ lệ: Phóng to toàn màn hình",
+            AspectRatioFrameLayout.RESIZE_MODE_FILL to "Tỷ lệ: Kéo đầy màn hình"
+        )
+        resizeModeIndex = (resizeModeIndex + 1) % modes.size
+        val (mode, label) = modes[resizeModeIndex]
+        playerView.resizeMode = mode
+        showOverlayMessage(label)
     }
 
     private fun showOverlayMessage(msg: String) {

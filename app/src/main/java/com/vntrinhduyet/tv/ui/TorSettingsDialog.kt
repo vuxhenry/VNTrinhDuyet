@@ -29,6 +29,7 @@ class TorSettingsDialog(
     context: Context,
     private val prefs: TorPrefs,
     private val torManager: TorVpnManager,
+    private val isTvDevice: Boolean = true,
     private val onCursorSpeedChanged: (Int) -> Unit,
     private val onOpenUrl: (String) -> Unit,
     private val onClearBrowsingData: () -> Unit,
@@ -46,15 +47,23 @@ class TorSettingsDialog(
         window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             val dm = context.resources.displayMetrics
-            val targetWidth = minOf((680 * dm.density).toInt(), (dm.widthPixels * 0.90f).toInt())
-            setLayout(targetWidth, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+            val maxW = if (isTvDevice) (680 * dm.density).toInt() else (560 * dm.density).toInt()
+            val targetWidth = minOf(maxW, (dm.widthPixels * 0.94f).toInt())
+            val targetHeight = (dm.heightPixels * 0.88f).toInt()
+            setLayout(targetWidth, targetHeight)
+        }
+
+        if (!isTvDevice) {
+            binding.cardCursorSpeed.visibility = View.GONE
         }
 
         setupControls()
         syncPreferencesToUi()
         observeTorState()
 
-        binding.cardTorToggle.requestFocus()
+        if (isTvDevice) {
+            binding.cardTorToggle.requestFocus()
+        }
     }
 
     private fun setupControls() {
